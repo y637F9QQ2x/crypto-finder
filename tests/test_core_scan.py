@@ -3,12 +3,15 @@ from __future__ import annotations
 import os
 import random
 import time
+from dataclasses import replace
 
 import pytest
 
 import synth
 from crypto_finder.core.bytesrc import Region, merge_regions
 from crypto_finder.core.errors import ParseError, ScanCancelled
+from crypto_finder.core.families import Level
+from crypto_finder.core.inventory import build_inventory
 from crypto_finder.core.scan import ScanBudget, ScanTally, TableHit, scan_bytes, scan_region, suppress_nested
 
 
@@ -81,6 +84,75 @@ def test_suppress_nested_keeps_equal_ranges_and_drops_inner_ones():
     inner = TableHit(10, None, "raw", 3, 20, True)
     after = TableHit(90, None, "raw", 4, 30, True)
     assert suppress_nested([inner, after, same, outer]) == [outer, same, after]
+
+
+def test_a_truncated_hit_records_the_complete_table_dropped_inside_it():
+    outer = TableHit(0, None, "raw", 1, 100, False)
+    same = TableHit(0, None, "raw", 2, 100, False)
+    whole = TableHit(0, None, "raw", 3, 40, True)
+    later = TableHit(50, None, "raw", 4, 20, True)
+    part = TableHit(60, None, "raw", 5, 10, False)
+    after = TableHit(90, None, "raw", 6, 30, False)
+    kept = suppress_nested([part, later, whole, same, outer, after])
+    assert kept == [replace(outer, complete_inside=40), replace(same, complete_inside=40), after]
+    complete = TableHit(0, None, "raw", 1, 100, True)
+    assert suppress_nested([complete, whole]) == [complete]  # a complete hit needs no note
+    assert suppress_nested([outer, part]) == [outer]  # a truncated inner table adds nothing
+
+
+def test_a_truncated_set_that_holds_a_whole_table_is_not_weaker_than_that_table(catalog):
+    """zlib 1.2 stores four CRC-32 slicing tables (then four byte-swapped ones): the first holds the CRC-32 table."""
+    rng = random.Random(4)
+    for name, layout, length, family in (("CRC32_SLICE8_TABLES", "le", 4096, "CRC-32"),
+                                         ("CRC32_SLICE8_TABLES", "be", 4096, "CRC-32"),
+                                         ("DES_SBOXES", "u8", 192, "DES/3DES")):
+        outer = synth.pattern(catalog, name, layout)
+        data = rng.randbytes(64) + outer.data[:length] + rng.randbytes(64)
+        result = scan_bytes(data, catalog, pqc=False)
+        (hit,) = result.hits
+        assert (catalog.patterns[hit.pid].name, hit.matched_bytes, hit.complete) == (name, length, False)
+        assert hit.complete_inside == (1024 if name.startswith("CRC") else 64)
+        (record,) = build_inventory(catalog, result.hits).tables
+        assert record.level == Level.HIGH, name
+        assert record.detail == f"first {length} of {outer.length} bytes; holds a complete table"
+        assert [(a.name, a.level) for a in build_inventory(catalog, result.hits).algorithms] == [(family, Level.HIGH)]
+        alone = scan_bytes(rng.randbytes(64) + outer.data[:outer.min_bytes - 1] + rng.randbytes(64), catalog, pqc=False)
+        assert all(not h.complete_inside for h in alone.hits)  # the shorter table alone is its own hit
+
+
+def test_a_table_a_truncated_hit_can_hold_is_evidence_for_the_same_algorithm(catalog):
+    """The promotion above counts a dropped complete table for the enclosing pattern's algorithms, which is sound only
+    while every table that can lie inside a truncatable pattern names a subset of them.  The BLAKE-256 constants
+    start the Blowfish P-array (both are digits of pi), and the BLAKE2s/BLAKE2b sigma rows start BLAKE2b's 12-row
+    table, but both enclosing patterns are only accepted complete."""
+    data = [bytes(p.data) for p in catalog.patterns]
+    truncatable = [i for i, p in enumerate(catalog.patterns) if p.min_bytes < p.length]
+    assert truncatable  # CRC-32 slicing tables, DES S-boxes, AES T-tables, ...
+    nested = 0
+    for outer in truncatable:
+        families = set(catalog.patterns[outer].families)
+        for inner, pattern in enumerate(catalog.patterns):
+            if inner != outer and pattern.length < len(data[outer]) and data[inner] in data[outer]:
+                nested += 1
+                assert set(pattern.families) <= families, (catalog.patterns[outer].name, pattern.name)
+    assert nested  # the CRC-32 table in the slicing tables, the DES S-boxes in the set, ...
+
+
+def test_a_complete_copy_of_the_same_pattern_replaces_a_truncated_one_under_the_run_cap(catalog):
+    """Two complete AES_TE0 copies after three truncated hits: under the run cap both replace truncated hits, and
+    the count of AES_TE0 is not raised twice for one replacement."""
+    te0 = synth.pattern(catalog, "AES_TE0", "le")
+    td0 = synth.pattern(catalog, "AES_TD0", "le")
+    sha = synth.pattern(catalog, "SHA512_K", "be")
+    data = bytearray()
+    for index, blob in enumerate((te0.data[:300], td0.data[:300], sha.data[:300], te0.data, te0.data)):
+        block = synth.filler(random.Random(index), 0x10000)  # one item per 64 KiB block
+        block[0x100:0x100 + len(blob)] = blob
+        data += block
+    result = scan_bytes(bytes(data), catalog, budget=ScanBudget(total_hits=3, hits_per_pattern=2), pqc=False)
+    found = sorted((catalog.patterns[h.pid].name, h.address, h.complete) for h in result.hits)
+    assert found == [("AES_TE0", 0x30100, True), ("AES_TE0", 0x40100, True), ("SHA512_K", 0x20100, False)]
+    assert "pattern-hits-AES_TE0" not in [limit.name for limit in result.limits]
 
 
 def test_tables_across_window_and_segment_boundaries(catalog):

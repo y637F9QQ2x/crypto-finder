@@ -108,6 +108,63 @@ def test_region_scan_limits_and_overlap_selection(catalog):
             PqcHit(10, None, "raw", "mlkem", "zetas", "plain", 2, "le", 128, 120, 0.94, False, "B"),
             PqcHit(400, None, "raw", "mlkem", "zetas", "plain", 2, "le", 128, 120, 0.94, False, "C")]
     assert [h.name for h in select_pqc(hits)] == ["A", "C"]
+    result = scan_bytes(data, catalog)  # the default 1 MiB window: both copies lie in one chunk of one window
+    assert [h.address for h in result.pqc] == [0x800, 0x800 + len(raw)]
+
+
+def _implausible(size: int) -> bytearray:
+    """Filler whose 16- and 32-bit elements have a top byte no root table has, so it never joins a run."""
+    return bytearray(b"\x00\x40" * (size // 2))
+
+
+def test_nearby_copies_of_one_table_are_all_found(catalog):
+    """Two reordered copies, and a reordered copy followed by the canonical one, in one chunk of one window."""
+    table = next(t for t in pqc_tables() if t.name == "MLKEM_ZETAS_MONT_SIGNED" and t.width == 2)
+    raw = _bytes(table, "le")
+    first = synth.shuffled_blocks(raw, 2, random.Random(1))
+    second = synth.shuffled_blocks(raw, 2, random.Random(2))
+    buf = _implausible(0x800)
+    buf[0x80:0x80 + len(first)] = first
+    buf[0x180:0x180 + len(second)] = second
+    result = scan_bytes(bytes(buf), catalog)
+    assert [(h.address, h.ordered, h.coverage) for h in result.pqc] == [(0x80, False, 1.0), (0x180, False, 1.0)]
+    values = list(table.values)
+    values[0] = 7  # zetas[0] is never read, so the canonical copy may hold anything there
+    canonical = serialize(TableSpec("R", table.family, tuple(values), 2, True), "le")
+    buf = _implausible(0x1000)
+    buf[0x800:0x800 + len(first)] = first
+    buf[0x900:0x900 + len(canonical)] = canonical
+    result = scan_bytes(bytes(buf), catalog)
+    assert not result.hits  # the changed first element hides the exact pattern
+    assert [(h.address, h.ordered, h.coverage) for h in result.pqc] == [(0x800, False, 1.0), (0x900, True, 0.9922)]
+    many = b"".join(synth.shuffled_blocks(raw, 2, random.Random(seed)) for seed in range(16))  # 16 copies, one chunk
+    buf = _implausible(0x4000)
+    buf[0x100:0x100 + len(many)] = many
+    usage = PqcUsage()
+    found, limits = scan_window(bytes(buf), len(buf), catalog.pqc_sets, usage=usage)
+    assert [offset for offset, *_rest in found] == [0x100 + i * len(raw) for i in range(16)] and not limits
+    assert 0 < usage.work < PqcBudget().max_work
+    polls = []
+    with pytest.raises(ScanCancelled):  # also between the passes over one chunk (after the alignment and chunk checks)
+        scan_window(bytes(buf), len(buf), catalog.pqc_sets, should_cancel=lambda: polls.append(1) or len(polls) > 2)
+    assert len(polls) == 3
+
+
+def test_a_copy_in_the_accepted_part_is_kept_when_a_better_one_starts_after_it(catalog):
+    """The best window of a chunk belongs to the next window of the region; a weaker copy before it belongs here."""
+    target = next(s for s in catalog.pqc_sets if s.table.name == "MLKEM_ZETAS_MONT_SIGNED" and s.table.width == 2)
+    rng = random.Random(6)
+    weak = list(target.ordered)
+    rng.shuffle(weak)
+    junk = [v for v in range(1, 3329) if v not in target.members][:6]  # plausible elements that are no root
+    for index, value in zip(range(0, 128, 21), junk):
+        weak[index] = value  # 122 of the 128 roots: above the 90% the search needs
+    strong = list(target.ordered)
+    rng.shuffle(strong)
+    data = b"".join(v.to_bytes(2, "little") for v in weak + strong) + bytes(_implausible(64))
+    found, limits = scan_window(data, 2 * len(weak), catalog.pqc_sets)  # the strong copy starts at accept_end
+    assert [(offset, s.table.name, covered, ordered) for offset, s, _order, covered, _n, ordered in found] == [
+        (0, "MLKEM_ZETAS_MONT_SIGNED", 122, False)] and not limits
 
 
 def _reference_best_window(values, target):

@@ -22,8 +22,10 @@ from crypto_finder.core.scan import ScanBudget, TableHit, scan_bytes
 from crypto_finder.core.state import Applied, State
 
 ITERATIONS = 2500
-#: Generous CPU-time bound per iteration: a hang (or accidental quadratic blow-up) fails the test instead of stalling
-#: CI. A CPU-time algorithmic-regression guard, not a benchmark: process_time ignores other processes' load.
+#: Generous CPU-time bound per iteration, checked only when CRYPTO_FINDER_PERF is set (see _timed): a CPU-time
+#: algorithmic-regression guard, not a benchmark (process_time ignores other processes' load). By default no time
+#: is compared; what keeps a hostile input from hanging is the core's per-input work caps, which the tests assert
+#: functionally (bounded results, the limits they report, ParseError), never with a clock.
 PER_ITERATION = 2.0
 INTERESTING = (0, 1, 2, 3, 4, 7, 8, 64, 127, 128, 255, 256, 4096, 65535, 1 << 31, 1 << 32, (1 << 63) - 1, 1 << 64,
                -1, -(1 << 63), 1.0, 2.0, 4.0, 8.0, -0.0, float("nan"), float("inf"), float("-inf"))
@@ -178,6 +180,55 @@ def test_fuzz_state_from_json():
         moved = state.rebased(rng.choice((0, 1, -1, 1 << 40)))
         assert State.from_json(moved.bounded().to_json()).applied == moved.applied
     assert accepted  # some mutations are harmless
+
+
+#: Where a hostile value is planted in a stored state: (path, ...) with list indexes and dictionary keys.
+_STATE_SPOTS = (("format",), ("version",), ("image_base",), ("applied", "symbols", 0, 0), ("applied", "symbols", 0, 1),
+                ("applied", "data_vars", 0, 0), ("applied", "data_tags", 0), ("applied", "function_tags", 0),
+                ("applied", "comments", 0), ("render", 0, 0), ("render", 0, 1, 0, 0), ("render", 0, 1, 0, 1),
+                ("render", 0, 1, 0, 2), ("report", "tables", 0, "address"), ("report", "format"))
+_HUGE = tuple(sign * 10 ** digits for digits in (4300, 5000, 20000) for sign in (1, -1))
+
+
+def _deep(depth: int) -> list:
+    value: list = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+#: Built once and never changed (planting the same list again is harmless): str() of the deepest raises
+#: RecursionError on every supported Python, of the shallower one on 3.10 and 3.11.
+_DEEP = (_deep(1100), _deep(100_000))
+
+
+def _hostile(rng: random.Random):
+    """A value whose str() raises: an integer of thousands of digits or a list nested thousands deep."""
+    return rng.choice(_HUGE) if rng.random() < 0.5 else rng.choice(_DEEP)
+
+
+def test_fuzz_state_from_json_with_huge_and_deeply_nested_values():
+    """Hostile values planted anywhere in a stored state (on top of random mutations): only ParseError is raised."""
+    rng = random.Random(0x5EA7)
+    base = _state_doc()
+    for _ in range(FUZZ_ITERATIONS):
+        doc = copy.deepcopy(base)
+        if rng.random() < 0.3:
+            _mutate_tree(rng, doc)
+        for _plant in range(rng.randint(1, 3)):
+            *path, last = rng.choice(_STATE_SPOTS)
+            node = doc
+            try:
+                for key in path:
+                    node = node[key]
+                node[last] = _hostile(rng)
+            except (KeyError, IndexError, TypeError):
+                continue  # an earlier mutation removed or replaced that spot
+        try:
+            state = _timed(State.from_json, doc)
+        except ParseError:
+            continue
+        assert State.from_json(state.to_json()).applied == state.applied
 
 
 def test_fuzz_function_facts_and_scoring(catalog):

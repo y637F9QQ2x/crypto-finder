@@ -33,8 +33,9 @@ SETTINGS: Tuple[Tuple[str, Mapping[str, Any]], ...] = (
         "title": "Scan unmapped file bytes",
         "type": "boolean",
         "default": True,
-        "description": ("Also search the file bytes outside every segment (headers, unloaded sections, overlays) "
-                        "through the Raw view; they are reported with file offsets."),
+        "description": ("Also search the file bytes outside every readable segment (headers, unloaded sections, "
+                        "segments that are not readable, overlays) through the Raw view; they are reported with file "
+                        "offsets."),
     })),
     ("scanCode", MappingProxyType({
         "title": "Scan function constants",

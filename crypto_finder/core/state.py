@@ -35,10 +35,31 @@ _MASK = (1 << 64) - 1
 _SHIFTED = ("address", "start", "location")
 
 
+#: Integers up to this size are shown in error messages; ``str()`` of a huge one raises ``ValueError``.
+_SHOWN_INT = 10 ** 9
+
+
+def _shown(value: object) -> str:
+    """``value`` for an error message, formatting nothing that was not validated.
+
+    A string is cut before it is shown, a small number is shown as is, and
+    anything else only by its type: ``str()`` of an integer of thousands of
+    digits raises ``ValueError`` and of a list nested thousands deep raises
+    ``RecursionError``.
+    """
+    if value is None or isinstance(value, (bool, float)):
+        return repr(value)
+    if isinstance(value, int):
+        return repr(int(value)) if -_SHOWN_INT < value < _SHOWN_INT else "an out-of-range integer"
+    if isinstance(value, str):
+        return repr(value[:40])
+    return f"a {type(value).__name__}"
+
+
 def parse_hex(value: object, what: str) -> int:
     """``"0x1f"`` -> 31; at most 16 hex digits."""
     if not isinstance(value, str) or not value.startswith("0x") or not 3 <= len(value) <= 18:
-        raise ParseError(f"{what} must be a hex string such as 0x401000, not {str(value)[:40]!r}")
+        raise ParseError(f"{what} must be a hex string such as 0x401000, not {_shown(value)}")
     digits = value[2:]
     if any(ch not in "0123456789abcdefABCDEF" for ch in digits):
         raise ParseError(f"{what} is not a hex number: {value!r}")
@@ -275,13 +296,13 @@ class State:
         if not isinstance(doc, Mapping):
             raise ParseError(f"the stored state is a {type(doc).__name__}, not a dictionary")
         if doc.get("format") != STATE_FORMAT:
-            raise ParseError(f"the stored state has the format {str(doc.get('format'))[:40]!r}, not {STATE_FORMAT!r}")
+            raise ParseError(f"the stored state has the format {_shown(doc.get('format'))}, not {STATE_FORMAT!r}")
         version = doc.get("version")
         if isinstance(version, bool) or not isinstance(version, int) or version < 1:
-            raise ParseError(f"the stored state has an invalid version {str(version)[:20]!r}")
+            raise ParseError(f"the stored state has an invalid version {_shown(version)}")
         if version > STATE_VERSION:
             raise ParseError(f"the stored state was written by a newer version of the plugin (format version "
-                             f"{version}; this version reads {STATE_VERSION})")
+                             f"{_shown(version)}; this version reads {STATE_VERSION})")
         image_base = parse_hex(doc.get("image_base"), "image_base")
         applied_doc = doc.get("applied")
         if not isinstance(applied_doc, Mapping):
@@ -312,7 +333,7 @@ class State:
                 value = parse_hex(entry[0], "a constant")
                 width = entry[1]
                 if type(width) is not int or width not in (1, 2, 4, 8):  # not bool, not 4.0
-                    raise ParseError(f"invalid constant width {str(width)[:20]!r}")
+                    raise ParseError(f"invalid constant width {_shown(width)}")
                 if value >> (8 * width):
                     raise ParseError(f"{entry[0]} does not fit in {width} bytes")
                 entries.append((value, width, _text(entry[2], "a label")))

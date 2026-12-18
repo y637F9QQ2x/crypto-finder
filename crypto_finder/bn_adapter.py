@@ -236,7 +236,8 @@ def raw_view(bv):
 
 
 def unmapped_regions(bv) -> Tuple[List[Region], Optional[str]]:
-    """File ranges that no segment maps (headers, unloaded sections, overlays), or a note why there are none."""
+    """File ranges that :func:`mapped_regions` does not scan (headers, unloaded sections, the file bytes of segments
+    that are not readable, overlays), or a note why there are none."""
     if is_raw(bv):
         return [], None
     raw = raw_view(bv)
@@ -248,9 +249,13 @@ def unmapped_regions(bv) -> Tuple[List[Region], Optional[str]]:
         return [], f"the Raw view could not be read ({exc}), so file bytes outside the segments were not scanned"
     covered = []
     for segment in getattr(bv, "segments", None) or []:
+        if not getattr(segment, "readable", True):
+            continue  # mapped_regions does not scan it, so its file bytes are searched here
         offset, length = getattr(segment, "data_offset", None), getattr(segment, "data_length", 0)
         if isinstance(offset, int) and isinstance(length, int) and length > 0:
-            covered.append((offset, offset + length))
+            length = min(length, segment.end - segment.start)  # what mapped_regions scans of it
+            if length > 0:
+                covered.append((offset, offset + length))
     regions = []
     position = start
     for low, high in sorted(covered):
@@ -355,9 +360,24 @@ class FactsReport:
                 "functions not scanned (maxFunctions)": self.not_scanned, "functions that failed": self.errors}
 
 
+def _mlil_length(mlil) -> int:
+    """The number of MLIL instructions (``len`` is one core call); -1 when it cannot be read."""
+    try:
+        size = len(mlil)
+    except Exception:
+        return -1
+    return size if isinstance(size, int) and not isinstance(size, bool) else -1
+
+
 def function_facts(bv, max_functions: int, budget: Budget, report: FactsReport, cancelled: Cancelled = None,
                    progress: Progress = None) -> Iterator[FunctionFacts]:
-    """The MLIL constants and rotation/shift amounts of every function (at most ``max_functions``; 0 = all)."""
+    """The MLIL constants and rotation/shift amounts of every function (at most ``max_functions``; 0 = all).
+
+    A function over the instruction cap is skipped by its length before any
+    instruction is read, and cancelling is checked every few hundred
+    instructions, so one huge (flattened or virtualized) function neither
+    costs a full walk nor delays a Cancel.
+    """
     try:
         functions = list(bv.functions)
     except Exception as exc:
@@ -379,11 +399,16 @@ def function_facts(bv, max_functions: int, budget: Budget, report: FactsReport, 
             report.no_mlil += 1
             continue
         try:
+            if _mlil_length(mlil) > budget.mlil_instructions:
+                report.too_large += 1  # one core call; none of its instructions is read
+                continue
             constants, ops, count = [], [], 0
             for instr in mlil.instructions:
                 count += 1
                 if count > budget.mlil_instructions:
-                    break
+                    break  # the length was not available: the count is the cap
+                if count % _POLL == 0 and cancelled is not None and cancelled():
+                    raise ScanCancelled("cancelled while reading functions")
                 for item in instr.traverse(_collect):
                     (constants if item[0] == "c" else ops).append(item[1:])
             if count > budget.mlil_instructions:
@@ -680,10 +705,18 @@ def _publish(key: Hashable, render: Mapping[int, Mapping[Tuple[int, int], str]],
         ensure_renderer()
 
 
-def render_setting() -> bool:
+def render_setting(bv=None) -> bool:
+    """``renderConstants`` for ``bv``, read like the commands read it (resource scope first); True when unknown."""
     try:
         settings = bn.Settings()
-        return bool(settings.get_bool(RENDER_SETTING)) if settings.contains(RENDER_SETTING) else True
+        if not settings.contains(RENDER_SETTING):
+            return True
+        if bv is not None:
+            try:
+                return bool(settings.get_bool(RENDER_SETTING, bv))
+            except TypeError:  # not a view the settings API accepts as a resource
+                pass
+        return bool(settings.get_bool(RENDER_SETTING))
     except Exception:
         return True
 
@@ -696,7 +729,7 @@ def on_view_ready(bv) -> None:
     lock is held while it calls into Binary Ninja.
     """
     try:
-        if not render_setting():
+        if not render_setting(bv):
             return
         key = view_key(bv)
         base = image_base(bv)
@@ -718,7 +751,7 @@ def sync_labels(bv) -> int:
     """
     try:
         key = view_key(bv)
-        state = load_state(bv, warn=False) if render_setting() else None
+        state = load_state(bv, warn=False) if render_setting(bv) else None
         render = state.render_map() if state is not None else {}
         old = RENDER.get(key) or {}
         if {start: dict(labels) for start, labels in old.items()} == {s: l for s, l in render.items() if l}:
@@ -825,6 +858,25 @@ def _commit(bv, token) -> None:
         commit(token)
 
 
+def _union(new: Sequence, old: Sequence, still: Callable[[Any], bool], check: Callable[[], None]) -> Tuple:
+    """``new`` (first occurrences, in order), then every distinct ``old`` item that is not in it and ``still`` holds.
+
+    Set lookups keep this linear in the stored lists (up to State's
+    MAX_ENTRIES each), ``still`` is asked once per distinct old item, and
+    ``check`` (the cancel check) runs every few hundred old items.
+    """
+    out = list(dict.fromkeys(new))
+    seen = set(out)
+    for index, item in enumerate(old):
+        if index % _POLL == 0:
+            check()
+        if item not in seen:
+            seen.add(item)  # a duplicate in old is neither asked about nor kept twice
+            if still(item):
+                out.append(item)
+    return tuple(out)
+
+
 @dataclass
 class _Applier:
     bv: Any
@@ -845,6 +897,13 @@ class _Applier:
     tables_left: Set[int] = field(default_factory=set)
     functions: Set[int] = field(default_factory=set)
     functions_left: Set[int] = field(default_factory=set)
+    prior_symbols: frozenset = field(init=False, repr=False)
+    prior_data_vars: frozenset = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        # Membership tests of every edit: the stored lists may hold up to State's MAX_ENTRIES entries each.
+        self.prior_symbols = frozenset(self.prior.symbols)
+        self.prior_data_vars = frozenset(self.prior.data_vars)
 
     def check(self) -> None:
         if self.cancelled is not None and self.cancelled():
@@ -880,11 +939,16 @@ class _Applier:
         try:
             existing = self.bv.get_symbol_at(edit.address)
             if existing is not None:
-                if (edit.address, existing.name) in self.prior.symbols:
-                    self.symbols.append((edit.address, existing.name))  # ours from an earlier run
-                elif existing.name != name:
-                    self.summary.names_kept += 1
-                return
+                if (edit.address, existing.name) not in self.prior_symbols:
+                    if existing.name != name:
+                        self.summary.names_kept += 1  # the user's (or the loader's) name stays
+                    return
+                if existing.name in (name, f"{name}_{edit.address:x}"):
+                    self.symbols.append((edit.address, existing.name))  # ours from an earlier run, still right
+                    return
+                # Ours from an earlier run, but the evidence now names the table differently (an ambiguity group
+                # that other evidence resolved): rename it like a fresh name.
+                self.bv.undefine_user_symbol(existing)
             if self.bv.get_symbols_by_name(name):
                 name = f"{name}_{edit.address:x}"  # another copy of the same table
             self.bv.define_user_symbol(bn.Symbol(bn.SymbolType.DataSymbol, edit.address, name))
@@ -899,7 +963,7 @@ class _Applier:
             text = str(type_obj)
             existing = self.bv.get_data_var_at(edit.address)
             if existing is not None and not getattr(existing, "auto_discovered", True) and \
-                    str(existing.type) != text and (edit.address, str(existing.type)) not in self.prior.data_vars:
+                    str(existing.type) != text and (edit.address, str(existing.type)) not in self.prior_data_vars:
                 self.summary.types_kept += 1  # the user typed this data differently
                 return
             self.bv.define_user_data_var(edit.address, type_obj)
@@ -967,9 +1031,7 @@ class _Applier:
 
     def applied(self) -> Applied:
         def union(new: Sequence, old: Sequence, still: Callable[[Any], bool]) -> Tuple:
-            out = list(dict.fromkeys(new))
-            out += [item for item in old if item not in out and still(item)]
-            return tuple(out)
+            return _union(new, old, still, self.check)
 
         def symbol_alive(item: Tuple[int, str]) -> bool:
             symbol = self.bv.get_symbol_at(item[0])

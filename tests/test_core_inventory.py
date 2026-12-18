@@ -8,6 +8,7 @@ import pytest
 
 import synth
 from crypto_finder.core.catalog import sha_constants
+from crypto_finder.core.cbom import cbom
 from crypto_finder.core.code import FunctionFacts, score_function
 from crypto_finder.core.errors import Limit, ScanCancelled
 from crypto_finder.core.families import Level
@@ -61,6 +62,16 @@ def test_digest_info_prefixes_in_unmapped_bytes_do_not_count(catalog):
     overlay = build_inventory(catalog, [hit(catalog, f"DIGESTINFO_{n}", "u8", 0x9000 + 0x40 * i, kind="unmapped")
                                         for i, n in enumerate(("SHA1", "SHA256", "SHA384"))])
     assert {t.level for t in overlay.tables} == {Level.LOW} and overlay.algorithms[0].level == Level.LOW
+
+
+def test_a_family_that_needs_one_short_table_is_not_demoted_outside_the_segments(catalog):
+    """AES needs one round-constant table: a complete one in an overlay or an unloaded section stays medium."""
+    for kind, address in (("unmapped", 0x100), ("segment", 0x400100)):
+        inventory = build_inventory(catalog, [hit(catalog, "AES_RCON", "u8", address, kind=kind)])
+        (record,) = inventory.tables
+        assert (record.level, record.detail) == (Level.MEDIUM, "complete"), kind
+        assert [(a.name, a.level) for a in inventory.algorithms] == [("AES", Level.MEDIUM)], kind
+        assert [c["name"] for c in cbom(inventory, {"name": "f"}, "1.0.0", "t")["components"]] == ["AES"], kind
 
 
 def _reference_merge(catalog, table_hits, pqc_hits):

@@ -23,7 +23,7 @@ cap, any truncated copy), so decoy prefixes cannot crowd out the real tables.
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .bytesrc import ByteReader, IntervalSet, ReadFn, Region, iter_windows, read_window
@@ -64,6 +64,8 @@ class TableHit:
     pid: int
     matched_bytes: int
     complete: bool
+    #: Bytes of the longest complete table that :func:`suppress_nested` dropped inside this truncated hit (0: none).
+    complete_inside: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,8 +230,9 @@ def _candidate(data: bytes, start: int, window_offset: int, accept_end: int, reg
             state.full = not state.truncated  # only complete tables that replace truncated ones are left to find
             return
         old = state.hits[index]
-        tally.per_pattern[old.pid] -= 1
-        tally.per_pattern[pid] = count + 1
+        if old.pid != pid:  # a copy of the same pattern replaces its own count
+            tally.per_pattern[old.pid] -= 1
+            tally.per_pattern[pid] = count + 1
         state.hits[index] = hit
         return
     tally.per_pattern[pid] = count + 1
@@ -238,18 +241,30 @@ def _candidate(data: bytes, start: int, window_offset: int, accept_end: int, reg
 
 
 def suppress_nested(hits: Sequence[TableHit]) -> List[TableHit]:
-    """Drop every hit that lies inside a longer hit (the MD5 IV inside the SHA-1 IV, a CRC table of a set)."""
+    """Drop every hit that lies inside a longer hit (the MD5 IV inside the SHA-1 IV, a CRC table of a set).
+
+    One record per address keeps the annotations from conflicting, but the
+    evidence is kept: a truncated hit that encloses a dropped complete table
+    (four of the eight CRC-32 slicing tables hold a whole CRC-32 table) records
+    its length in ``complete_inside``.
+    """
     ordered = sorted(hits, key=lambda h: (h.address, -h.matched_bytes, h.pid))
     kept: List[TableHit] = []
     best_end = -1
-    best_start = best_len = -1
+    best_start = best_len = best_index = -1
     for hit in ordered:
         end = hit.address + hit.matched_bytes
         if end <= best_end and not (hit.address == best_start and hit.matched_bytes == best_len):
+            if hit.complete:
+                # The enclosing hit set best_end; kept[best_index:] are it and the hits with its exact range.
+                for index in range(best_index, len(kept)):
+                    outer = kept[index]
+                    if not outer.complete and outer.complete_inside < hit.matched_bytes:
+                        kept[index] = replace(outer, complete_inside=hit.matched_bytes)
             continue
         kept.append(hit)
         if end > best_end:
-            best_end, best_start, best_len = end, hit.address, hit.matched_bytes
+            best_end, best_start, best_len, best_index = end, hit.address, hit.matched_bytes, len(kept) - 1
     return kept
 
 

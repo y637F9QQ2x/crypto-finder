@@ -2,7 +2,8 @@
 
 Confidence of an algorithm is the highest confidence of its evidence: a
 complete table is high, a truncated prefix (at least the pattern's minimum
-length) or a table shorter than 32 bytes is medium, and function findings
+length) or a table shorter than 32 bytes is medium (a truncated prefix that
+holds a whole table of 32 bytes or more is high), and function findings
 bring their own level.  Evidence shared by several algorithms (an ambiguity
 group, such as the SHA-256/BLAKE2s IV) is attributed to the one member that
 other evidence in the binary confirms unambiguously at medium or above; with
@@ -131,8 +132,17 @@ class Inventory:
 def _table_from_hit(hit: TableHit, catalog: Catalog) -> TableRecord:
     pattern = catalog.patterns[hit.pid]
     complete = hit.complete
-    level = Level.HIGH if complete and pattern.length >= SHORT_TABLE else Level.MEDIUM
-    detail = "complete" if complete else f"first {hit.matched_bytes} of {pattern.length} bytes"
+    if complete:
+        level = Level.HIGH if pattern.length >= SHORT_TABLE else Level.MEDIUM
+        detail = "complete"
+    else:
+        # A truncated table that holds a whole table (zlib's four CRC-32 slicing tables hold the CRC-32 table) is
+        # as strong as that table would be on its own; scan.suppress_nested dropped its record to keep one per address.
+        inside = hit.complete_inside
+        level = Level.HIGH if inside >= SHORT_TABLE else Level.MEDIUM
+        detail = f"first {hit.matched_bytes} of {pattern.length} bytes"
+        if inside > 0:
+            detail += "; holds a complete table"
     return TableRecord(hit.address, hit.file_offset, hit.region_kind, pattern.name, pattern.families, pattern.labels,
                        pattern.layout, pattern.type_width, pattern.order, pattern.signed, hit.matched_bytes,
                        pattern.length, complete, level, "pattern", detail)
@@ -154,7 +164,9 @@ def _weak_short_tables(tables: List[TableRecord]) -> List[TableRecord]:
     A single DER DigestInfo prefix is also part of every certificate and
     Authenticode signature, while an RSA implementation holds the prefixes of
     several hash functions.  Only tables in mapped bytes count: a signed PE
-    file carries several DigestInfo prefixes in its certificate overlay.
+    file carries several DigestInfo prefixes in its certificate overlay.  A
+    family that needs a single short table (the AES round constants) is never
+    demoted for the table it has, wherever that table is.
     """
     families = by_id()
     found: Dict[str, Set[str]] = {}
@@ -164,7 +176,8 @@ def _weak_short_tables(tables: List[TableRecord]) -> List[TableRecord]:
     out = []
     for record in tables:
         family = families.get(record.families[0]) if len(record.families) == 1 else None
-        if family is not None and record.total_bytes < SHORT_TABLE and                 len(found.get(family.id, ())) < family.short_tables:
+        if family is not None and family.short_tables > 1 and record.total_bytes < SHORT_TABLE and \
+                len(found.get(family.id, ())) < family.short_tables:
             record = replace(record, level=Level.LOW, detail=record.detail + f" (fewer than {family.short_tables} "
                                                                              "such tables in the file)")
         out.append(record)

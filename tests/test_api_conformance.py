@@ -66,7 +66,7 @@ CLASS_METHODS = {
     ("constantrenderer.py", "ConstantRenderer"): ["__init__", "register", "is_valid_for_type", "render_constant"],
     ("languagerepresentation.py", "HighLevelILTokenEmitter"): ["append"],
     ("mediumlevelil.py", "MediumLevelILInstruction"): ["traverse"],
-    ("mediumlevelil.py", "MediumLevelILFunction"): ["traverse"],
+    ("mediumlevelil.py", "MediumLevelILFunction"): ["traverse", "__len__"],
 }
 CLASS_ATTRIBUTES = {
     ("binaryview.py", "BinaryView"): ["start", "end", "arch", "file", "segments", "functions", "address_size",

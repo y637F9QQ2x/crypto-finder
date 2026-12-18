@@ -33,10 +33,13 @@ All commands are in the `Plugins > Crypto Finder` menu; the settings are under
   round constants, and big numbers as byte strings or 32- and 64-bit limbs in
   either order (plus radix-2^51 and radix-2^25.5 limbs for Curve25519). A
   table cut short is reported with its coverage when enough of its start is
-  intact (see Limitations).
-- **File bytes outside the segments.** Headers, sections that are not loaded
-  and overlays are searched through the Raw view and reported with their file
-  offsets. When the Raw view itself is open, its tables are annotated.
+  intact (see Limitations); one that still holds a whole table (the first four
+  CRC-32 slicing tables, as zlib 1.2 stores them, hold the CRC-32 table) keeps
+  the high confidence of that table.
+- **File bytes outside the segments.** Headers, sections that are not loaded,
+  the file bytes of segments that are not readable, and overlays are searched
+  through the Raw view and reported with their file offsets. When the Raw view
+  itself is open, its tables are annotated.
 - **ML-KEM and ML-DSA.** Their NTT root tables (forward, inverse and, for
   ML-KEM, the base-case roots) are found in plain, signed, Montgomery and
   signed Montgomery form, as 16- or 32-bit elements, also when a vectorized
@@ -73,7 +76,8 @@ All commands are in the `Plugins > Crypto Finder` menu; the settings are under
   tagged and commented, and functions are tagged, all in one undo step; the
   constants of those functions are labelled in the pseudo-code. Existing user
   names and user-typed data are kept, and running the scan again replaces
-  the plugin's own comment lines and tags instead of adding more.
+  the plugin's own comment lines and tags instead of adding more and renames
+  a table the plugin named when the evidence now names it differently.
 - **Reports and exports.** The report lists the algorithms, tables (with
   layout and coverage), functions and the low-confidence evidence. The JSON
   report is also stored in the view metadata. The CBOM records each
@@ -174,7 +178,7 @@ for hit in result.pqc:
 | Setting | Title | Default | Meaning |
 |---|---|---|---|
 | `crypto_finder.scanData` | Scan data for tables | true | Search the file-backed bytes of every segment for tables. |
-| `crypto_finder.scanUnmapped` | Scan unmapped file bytes | true | Also search the file bytes outside every segment through the Raw view. |
+| `crypto_finder.scanUnmapped` | Scan unmapped file bytes | true | Also search the file bytes outside every readable segment through the Raw view. |
 | `crypto_finder.scanCode` | Scan function constants | true | Score every function from its MLIL constants and rotation and shift amounts. |
 | `crypto_finder.scanPqc` | Find ML-KEM and ML-DSA tables | true | Search for the ML-KEM and ML-DSA NTT root tables, also reordered ones. |
 | `crypto_finder.minConfidence` | Minimum confidence to annotate | medium | `low`, `medium` or `high`; evidence below it is only listed in the report and left out of the CBOM. |
@@ -267,7 +271,7 @@ turns them on:
 | Variable | Effect |
 |---|---|
 | `CRYPTO_FINDER_SAMPLES` | A directory: scans every file below it and checks every hit against its pattern. |
-| `CRYPTO_FINDER_PERF` | `1`: checks a throughput of at least 8 MiB/s on 64 MiB of mixed data. |
+| `CRYPTO_FINDER_PERF` | Any non-empty value (such as `1`): turns on the CPU-time budgets of the catalog, fuzz, gap, inventory, perf, pqc and scan tests, and a wall-clock check of a throughput of at least 8 MiB/s on 64 MiB of mixed data. |
 | `BN_PYTHON_API` | Binary Ninja's `python` directory: the API conformance test compares the stub with its sources (the usual install locations are tried without it). |
 
 ## License

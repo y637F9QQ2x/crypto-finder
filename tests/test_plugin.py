@@ -365,6 +365,37 @@ def test_commands_bring_the_labels_back_in_step_with_the_stored_state(catalog):
     assert plugin.report_command(view).completed and adapter.RENDER.get(adapter.view_key(view)) is None
 
 
+def test_labels_switched_on_for_one_view_survive_the_read_only_commands(catalog):
+    """renderConstants is off for the user and on for this view: every reader sees it on, so Show Report keeps the
+    labels Scan and Annotate published, and a reopened database shows them."""
+    view = crypto_view(catalog)
+    settings = bn.Settings()
+    settings.set_bool("crypto_finder.renderConstants", False)
+    settings.set_bool("crypto_finder.renderConstants", True, view)
+    key = adapter.view_key(view)
+    assert plugin.scan_command(view).completed and adapter.RENDER.get(key)
+    labels = {start: dict(entries) for start, entries in adapter.RENDER.get(key).items()}
+    assert plugin.report_command(view).completed
+    assert {start: dict(entries) for start, entries in adapter.RENDER.get(key).items()} == labels
+    adapter.RENDER.clear()  # the database is opened again
+    adapter.on_view_ready(view)
+    assert {start: dict(entries) for start, entries in adapter.RENDER.get(key).items()} == labels
+    other = crypto_view(catalog)  # no value for this view: the user's false applies
+    assert plugin.scan_command(other).completed and adapter.RENDER.get(adapter.view_key(other)) is None
+
+
+def test_tables_in_unreadable_segments_are_reported_with_file_offsets(catalog):
+    raw = bytearray(random.Random(5).randbytes(0x3000))
+    sbox = synth.pattern(catalog, "AES_SBOX", "u8").data
+    raw[0x1100:0x1100 + len(sbox)] = sbox
+    segments = [bn.Segment(0x400000, 0x1000, R, 0x1000, 0), bn.Segment(0x401000, 0x1000, 0, 0x1000, 0x1000),
+                bn.Segment(0x402000, 0x1000, R, 0x1000, 0x2000)]
+    view = bn.BinaryView(bytes(raw), start=0x400000, segments=segments, raw=bytes(raw))
+    task = plugin.report_command(view)
+    tables = [(t.name, t.region_kind, t.file_offset) for t in task.analysis.inventory.tables]
+    assert ("AES_SBOX", "unmapped", 0x1100) in tables
+
+
 def test_the_options_comment_matches_the_api(catalog, monkeypatch):
     """A getter of the wrong type returns a falsy value in Binary Ninja; one that raises leaves the default."""
     monkeypatch.setattr(bn.Settings, "get_string", lambda self, key, resource=None: 1 / 0)

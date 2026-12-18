@@ -392,7 +392,16 @@ def scan_window(data: bytes, accept_end: int, sets: Sequence[PqcSet], budget: Pq
 def _examine(values: array, run_start: int, width: int, order: str, pass_: _Pass, index_of: Dict[int, int],
              accept_end: int, candidates: List[_Candidate], budget: PqcBudget, usage: PqcUsage,
              should_cancel: Optional[Callable[[], bool]]) -> Tuple[bool, bool]:
-    """Look for root windows in one run: ``(some part passed the distinct-root gate, the work cap was reached)``."""
+    """Look for root windows in one run: ``(some part passed the distinct-root gate, the work cap was reached)``.
+
+    Every copy of a table in a chunk is looked for: once a window is found,
+    the parts of the chunk before and after it are searched again (each pass
+    is charged to the work cap), so nearby copies of one table are all found,
+    and so is a copy that starts in the accepted part before a better one that
+    does not.  A found window takes a table length out of its part, so one
+    target costs at most about ``2 * len(chunk) / length + 1`` passes a chunk.
+    Overlapping windows of different tables are left to :func:`_select`.
+    """
     longest = pass_.longest
     gated = False
     for chunk_start in range(0, len(values), _CHUNK):
@@ -406,19 +415,37 @@ def _examine(values: array, run_start: int, width: int, order: str, pass_: _Pass
             continue
         gated = True
         for target in pass_.sets:
-            if len(chunk) < target.length or len(target.members.intersection(present)) < target.need:
+            length = target.length
+            if len(chunk) < length or len(target.members.intersection(present)) < target.need:
                 continue
-            if usage.work >= budget.max_work:
-                return gated, True
-            covered, at, work = _best_window(chunk, target)
-            usage.work += work + _EVALUATION_COST
-            if covered < target.need:
-                continue
-            at, covered, ordered = _in_order(chunk, at, covered, target)
-            start = run_start + (chunk_start + at) * width
-            if start >= accept_end:
-                continue
-            candidates.append(_Candidate(start, target.length * width, index_of[id(target)], order, covered, ordered))
+            parts = [(0, len(chunk))]  # chunk positions [low, high) still to search
+            first = True
+            while parts:
+                low, high = parts.pop()
+                if first:
+                    part, first = chunk, False
+                else:
+                    if high - low < length:
+                        continue
+                    part = chunk[low:high]
+                    if len(target.members.intersection(part)) < target.need:
+                        continue  # one C-level set operation rules the part out
+                    if should_cancel is not None and should_cancel():
+                        raise ScanCancelled("cancelled while searching for ML-KEM and ML-DSA tables")
+                if usage.work >= budget.max_work:
+                    return gated, True
+                covered, at, work = _best_window(part, target)
+                usage.work += work + _EVALUATION_COST
+                if covered < target.need:
+                    continue
+                at, covered, ordered = _in_order(part, at, covered, target)
+                position = low + at
+                parts.append((low, position))  # copies before this one
+                start = run_start + (chunk_start + position) * width
+                if start >= accept_end:
+                    continue  # this window, and every later one, belongs to the next window of the region
+                candidates.append(_Candidate(start, length * width, index_of[id(target)], order, covered, ordered))
+                parts.append((position + length, high))  # copies after this one
     return gated, False
 
 

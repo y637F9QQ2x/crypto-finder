@@ -1,10 +1,15 @@
 """Throughput of the data scan.
 
-The bound below always runs, is measured in CPU time (so load from other
-processes cannot trip it) and only catches algorithmic regressions (it is
-far above the expected time).  ``CRYPTO_FINDER_PERF=1`` adds a wall-clock
-check of at least 8 MiB/s on 64 MiB of mixed data, which depends on the
-machine and is therefore opt-in.
+By default only the functional results are checked: the three tables in
+8 MiB of mixed data are found and every byte is scanned.  The timing checks
+depend on the machine and are opt-in: when ``CRYPTO_FINDER_PERF`` is set (to
+any non-empty value), the 8 MiB scan must also stay under a CPU-time bound
+(measured in CPU time, so load from other processes cannot trip it; it only
+catches algorithmic regressions and is far above the expected time), and a
+wall-clock check of at least 8 MiB/s on 64 MiB of mixed data runs.  Never
+make a timing assertion run by default: shared CI runners are several times
+slower than a desktop, so any fixed bound fails there although the code is
+correct.
 """
 
 from __future__ import annotations

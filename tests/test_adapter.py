@@ -15,7 +15,8 @@ from crypto_finder.core.inventory import (Comment, NameTable, RenderMap, TagData
                                           annotation_plan, build_inventory)
 from crypto_finder.core.options import Budget
 from crypto_finder.core.report import report_json
-from crypto_finder.core.scan import TableHit
+from crypto_finder.core.scan import TableHit, scan_region
+from crypto_finder.core.state import MAX_ENTRIES, Applied, State
 
 C = sha_constants()
 R = bn.SegmentFlag.SegmentReadable
@@ -125,6 +126,28 @@ def test_unmapped_regions_tolerate_an_unreadable_raw_view(monkeypatch):
     assert not regions and "could not be read" in note
 
 
+def test_file_bytes_of_unreadable_segments_are_searched_as_unmapped_bytes(catalog):
+    """A packer's section without the read flag: the segment scan skips it, so the file scan must not."""
+    raw = bytearray(0x3000)
+    sbox = synth.pattern(catalog, "AES_SBOX", "u8").data
+    raw[0x1100:0x1100 + len(sbox)] = sbox
+    segments = [bn.Segment(0x400000, 0x1000, R, 0x1000, 0), bn.Segment(0x401000, 0x1000, 0, 0x1000, 0x1000),
+                bn.Segment(0x402000, 0x1000, R, 0x1000, 0x2000)]
+    view = bn.BinaryView(bytes(raw), start=0x400000, segments=segments, raw=bytes(raw))
+    assert [(r.start, r.length) for r in adapter.mapped_regions(view)] == [(0x400000, 0x1000), (0x402000, 0x1000)]
+    regions, note = adapter.unmapped_regions(view)
+    assert note is None
+    assert [(r.start, r.length, r.kind, r.file_offset) for r in regions] == [(0x1000, 0x1000, "unmapped", 0x1000)]
+    read = adapter.reader(view.get_view_of_type("Raw"))
+    hits = [h for region in regions for h in scan_region(region, read, catalog, pqc=False).hits]
+    assert [(catalog.patterns[h.pid].name, h.file_offset, h.region_kind) for h in hits] == [
+        ("AES_SBOX", 0x1100, "unmapped")]
+    # A segment whose file range is longer than the segment: only what the segment scan reads counts as covered.
+    long = bn.BinaryView(bytes(0x100), start=0x400000, segments=[bn.Segment(0x400000, 0x100, R, 0x200, 0)],
+                         raw=bytes(0x300))
+    assert [(r.start, r.length) for r in adapter.unmapped_regions(long)[0]] == [(0x100, 0x200)]
+
+
 def test_reader_and_hash():
     view = synth.view(b"abc" * 100)
     read = adapter.reader(view)
@@ -187,6 +210,50 @@ def test_function_facts_skip_and_count():
     assert progress and progress[0].startswith("Scoring functions")
     with pytest.raises(ScanCancelled):
         facts_of(view, cancelled=lambda: True)
+
+
+class _UnreadMlil(bn.MediumLevelILFunction):
+    """MLIL whose instructions must not be read: its length alone puts it over the cap."""
+
+    @property
+    def instructions(self):
+        raise AssertionError("the instructions of a function over the cap were read")
+
+
+class _NoLengthMlil(bn.MediumLevelILFunction):
+    """MLIL whose length cannot be read: the instruction count is the cap."""
+
+    def __len__(self):
+        raise RuntimeError("no instruction count")
+
+
+def test_a_function_over_the_instruction_cap_is_skipped_by_its_length():
+    """A flattened or virtualized function is counted as too large without walking its instructions."""
+    view = synth.view(bytes(64))
+    huge = view.add_fake_function(0x401000, "flattened")
+    huge._mlil = _UnreadMlil(synth.mlil_for([(0x100000 + i, 4) for i in range(11)]), huge)
+    counted = view.add_fake_function(0x402000, "uncounted")
+    counted._mlil = _NoLengthMlil(synth.mlil_for([(0x200000 + i, 4) for i in range(11)]), counted)
+    synth.add_function(view, 0x403000, "ok", [(0x5A827999, 4)])
+    found, report = facts_of(view, budget=Budget(mlil_instructions=10))
+    assert [f.name for f in found] == ["ok"]
+    assert (report.too_large, report.errors, report.scanned) == (2, 0, 1)
+    assert len(view.get_function_at(0x403000).mlil) == 1  # the fake models the real one-call length
+
+
+def test_a_cancel_is_seen_inside_one_large_function(monkeypatch):
+    """Cancelling is checked while one function's instructions are walked, not only between functions."""
+    view = synth.view(bytes(64))
+    synth.add_function(view, 0x401000, "big", [(0x100000 + i, 4) for i in range(5000)])
+    visited = []
+    collect = adapter._collect
+    monkeypatch.setattr(adapter, "_collect", lambda instr: visited.append(1) or collect(instr))
+    calls = []
+    with pytest.raises(ScanCancelled):
+        facts_of(view, cancelled=lambda: calls.append(1) or len(calls) > 1)  # the first check is before the function
+    assert 0 < len(visited) < 2 * 5000  # stopped inside the function (two nodes an instruction), not after it
+    found, report = facts_of(view, cancelled=lambda: False)
+    assert [f.name for f in found] == ["big"] and report.scanned == 1 and len(visited) > 2 * 5000
 
 
 def test_function_facts_survive_a_broken_function_list(monkeypatch):
@@ -679,3 +746,118 @@ def test_fuzz_stored_state_loading_never_raises():
         assert (state is None) == unreadable and adapter.stored_state_unreadable(target) == unreadable
         if index % 50 == 0:
             adapter.remove_annotations(target)
+
+
+# --------------------------------------------------------------------------- follow-up fixes
+
+
+def _register_render_setting(default="true"):
+    settings = bn.Settings()
+    settings.register_group("crypto_finder", "Crypto Finder")
+    settings.register_setting(adapter.RENDER_SETTING, '{"title": "t", "type": "boolean", "default": %s, '
+                                                      '"description": "d"}' % default)
+    return settings
+
+
+def test_the_label_setting_is_read_for_the_view_like_the_commands_read_it():
+    """Resource scope first, as Options.from_settings(bv) reads it; a non-view falls back to the global value."""
+    view = applied_view()
+    adapter.apply_plan(view, plan(), {})
+    adapter.RENDER.clear()
+    settings = _register_render_setting()
+    settings.set_bool(adapter.RENDER_SETTING, False)
+    settings.set_bool(adapter.RENDER_SETTING, True, view)
+    assert adapter.render_setting(view) and not adapter.render_setting() and not adapter.render_setting(object())
+    adapter.on_view_ready(view)  # a reopened database of a view with labels switched on for it
+    key = adapter.view_key(view)
+    assert adapter.RENDER.get(key)[0x401000] == {(4, 0x5A827999): "SHA1_K0"}
+    assert adapter.sync_labels(view) == 0 and adapter.RENDER.get(key)  # the per-command sync keeps them
+    settings.set_bool(adapter.RENDER_SETTING, False, view)
+    assert adapter.sync_labels(view) == 1 and adapter.RENDER.get(key) is None
+
+
+class _Counted:
+    """A hashable item that counts its equality tests: a list lookup compares it with every element."""
+
+    compared = [0]
+
+    def __init__(self, value):
+        self.value = value
+
+    def __hash__(self):
+        return hash(self.value)
+
+    def __eq__(self, other):
+        _Counted.compared[0] += 1
+        return isinstance(other, _Counted) and other.value == self.value
+
+
+def test_the_stored_lists_merge_in_linear_work():
+    _Counted.compared[0] = 0
+    new = [_Counted(i) for i in range(1000)] + [_Counted(5)]  # a duplicate in the new list
+    old = [_Counted(i) for i in range(500, 6000)] + [_Counted(5999)]  # overlaps the new list, and a duplicate
+    asked, checks = [], []
+    merged = adapter._union(new, old, lambda item: asked.append(item.value) or item.value % 2 == 0,
+                            lambda: checks.append(1))
+    assert [item.value for item in merged] == list(range(1000)) + list(range(1000, 6000, 2))
+    assert asked == list(range(1000, 6000))  # once for every distinct old item that is not new, in order
+    assert _Counted.compared[0] <= len(new) + len(old)  # hashed lookups, not one test per element of a list
+    assert len(checks) == -(-len(old) // adapter._POLL)  # the cancel check runs while the old list is merged
+
+    def stop():
+        raise ScanCancelled("cancelled")
+
+    with pytest.raises(ScanCancelled):
+        adapter._union(new, old, lambda item: True, stop)
+
+
+def test_a_long_lived_state_merges_with_a_full_run(monkeypatch):
+    """200,000 stored function tags (what loading accepts) and 10,000 new ones (the tag cap) merge in one pass."""
+    view = synth.view(b"", segments=[])
+    starts = [0x500000 + 16 * i for i in range(10_000)]
+    for start in starts:
+        view.add_fake_function(start, None)
+    others = [0x10000000 + 4 * i for i in range(MAX_ENTRIES - 5_000)]
+    stored = tuple(others[:100_000] + starts[::2] + others[100_000:])  # half of the new starts were tagged before
+    assert len(stored) == MAX_ENTRIES
+    view.store_metadata(adapter.METADATA_KEY,
+                        State(adapter.image_base(view), Applied(function_tags=stored)).to_json())
+    asked = []
+    union = adapter._union
+
+    def counting(new, old, still, check):
+        return union(new, old, lambda item: asked.append(item) or still(item), check)
+
+    monkeypatch.setattr(adapter, "_union", counting)
+    summary = adapter.apply_plan(view, tuple(TagFunction(start, "x") for start in starts), {})
+    assert summary.function_tags == 10_000 and summary.tags_capped == 0
+    tags = adapter.load_state(view).applied.function_tags
+    assert tags == tuple(starts + others)[:MAX_ENTRIES]  # the new run first, then the stored ones not in it
+    assert len(asked) == len(others)  # still() once for each stored tag that the run did not add again
+
+
+def test_a_table_the_plugin_named_is_renamed_when_the_evidence_changes():
+    """Run 1 names an ambiguity group; run 2, with the group resolved, renames the plugin's own symbol."""
+    view = applied_view()
+    view.define_user_symbol(bn.Symbol(bn.SymbolType.DataSymbol, 0x400F00, "SHA256_K"))  # the user's own
+    adapter.apply_plan(view, (NameTable(0x400100, "SHA256_BLAKE2S_IV"), NameTable(0x400800, "SHA256_K")), {})
+    assert view.get_symbol_at(0x400800).name == "SHA256_K_400800"
+    summary = adapter.apply_plan(view, (NameTable(0x400100, "SHA256_IV"), NameTable(0x400800, "SHA256_K")), {})
+    assert view.get_symbol_at(0x400100).name == "SHA256_IV" and (summary.symbols, summary.names_kept) == (1, 0)
+    assert view.get_symbol_at(0x400800).name == "SHA256_K_400800"  # its suffixed name is still the right one
+    assert adapter.load_state(view).applied.symbols == ((0x400100, "SHA256_IV"), (0x400800, "SHA256_K_400800"))
+    again = adapter.apply_plan(view, (NameTable(0x400100, "SHA256_IV"), NameTable(0x400800, "SHA256_K")), {})
+    assert (again.symbols, again.names_kept) == (0, 0)  # a rerun changes nothing
+    removed = adapter.remove_annotations(view)
+    assert removed.symbols == 2 and view.get_symbol_at(0x400100) is None and view.get_symbol_at(0x400800) is None
+    assert view.get_symbol_at(0x400F00).name == "SHA256_K"
+    user = applied_view()
+    adapter.apply_plan(user, (NameTable(0x400100, "SHA256_BLAKE2S_IV"),), {})
+    user.define_user_symbol(bn.Symbol(bn.SymbolType.DataSymbol, 0x400100, "my_iv"))  # the user renamed it
+    summary = adapter.apply_plan(user, (NameTable(0x400100, "SHA256_IV"),), {})
+    assert user.get_symbol_at(0x400100).name == "my_iv" and (summary.symbols, summary.names_kept) == (0, 1)
+    collide = applied_view()
+    adapter.apply_plan(collide, (NameTable(0x400100, "SHA256_BLAKE2S_IV"),), {})
+    collide.define_user_symbol(bn.Symbol(bn.SymbolType.DataSymbol, 0x400200, "SHA256_IV"))  # another copy's name
+    adapter.apply_plan(collide, (NameTable(0x400100, "SHA256_IV"),), {})
+    assert collide.get_symbol_at(0x400100).name == "SHA256_IV_400100"

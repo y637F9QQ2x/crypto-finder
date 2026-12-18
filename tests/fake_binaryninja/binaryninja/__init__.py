@@ -346,7 +346,11 @@ class Settings:
 
     @staticmethod
     def _resource_id(resource: Any) -> Any:
-        return None if resource is None else id(resource)
+        if resource is None:
+            return None
+        if not isinstance(resource, (BinaryView, Function)):  # as the real getters and setters check
+            raise TypeError("Expected resource to be either a BinaryView or a Function.")
+        return id(resource)
 
     _FALSY = {"boolean": False, "number": 0, "string": ""}
 
@@ -835,6 +839,10 @@ class MediumLevelILFunction:
     def __init__(self, instructions: Sequence[MediumLevelILInstruction] = (), source_function: Any = None) -> None:
         self._instructions = list(instructions)
         self.source_function = source_function
+
+    def __len__(self) -> int:
+        """The number of instructions (one core call in Binary Ninja: ``BNGetMediumLevelILInstructionCount``)."""
+        return len(self._instructions)
 
     @property
     def instructions(self) -> Iterator[MediumLevelILInstruction]:

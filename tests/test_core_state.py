@@ -96,6 +96,58 @@ def test_every_validation_error(change):
         State.from_json(_broken(change))
 
 
+def _nested(depth: int) -> list:
+    value: list = []
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+HUGE = 10 ** 5000  # str() of it raises ValueError (Python limits integer string conversion to 4300 digits)
+DEEP = 100_000  # str() of a list nested this deep raises RecursionError on every supported Python
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d.update(version=HUGE),
+    lambda d: d.update(version=-HUGE),
+    lambda d: d.update(image_base=HUGE),
+    lambda d: d.update(format=HUGE),
+    lambda d: d.update(render=[["0x1", [["0x1", HUGE, "x"]]]]),
+    lambda d: d.update(render=[["0x1", [["0x1", -HUGE, "x"]]]]),
+    lambda d: d.update(render=[[HUGE, []]]),
+    lambda d: d["applied"].update(symbols=[[HUGE, "x"]]),
+    lambda d: d["applied"].update(data_tags=[-HUGE]),
+    lambda d: d.update(format=_nested(DEEP)),
+    lambda d: d.update(version=_nested(DEEP)),
+    lambda d: d.update(image_base=_nested(DEEP)),
+    lambda d: d.update(render=[["0x1", [["0x1", _nested(DEEP), "x"]]]]),
+    lambda d: d["applied"].update(symbols=[[_nested(DEEP), "x"]]),
+    lambda d: d.update(report={"tables": _nested(DEEP)}),
+])
+def test_huge_and_deeply_nested_values_raise_only_parse_error(change):
+    """Error messages never format a value that was not validated: str() of a huge integer raises ValueError and
+    of a deeply nested list RecursionError."""
+    with pytest.raises(ParseError):
+        State.from_json(_broken(change))
+
+
+def test_error_messages_show_small_values_and_only_the_type_of_others():
+    with pytest.raises(ParseError, match=r"invalid version -3$"):
+        State.from_json(_broken(lambda d: d.update(version=-3)))
+    with pytest.raises(ParseError, match=r"format version 2;"):
+        State.from_json(_broken(lambda d: d.update(version=2)))
+    with pytest.raises(ParseError, match=r"format version an out-of-range integer;"):
+        State.from_json(_broken(lambda d: d.update(version=HUGE)))
+    with pytest.raises(ParseError, match=r"not 'xyz'$"):
+        parse_hex("xyz", "x")
+    with pytest.raises(ParseError, match=r"not a list$"):
+        parse_hex(_nested(DEEP), "x")
+    with pytest.raises(ParseError, match=r"not None$"):
+        parse_hex(None, "x")
+    with pytest.raises(ParseError, match=r"invalid constant width 3$"):
+        State.from_json(_broken(lambda d: d.update(render=[["0x1", [["0x1", 3, "x"]]]])))
+
+
 def test_non_mappings_deep_nesting_and_newer_versions():
     with pytest.raises(ParseError):
         State.from_json(["not", "a", "dict"])

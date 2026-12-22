@@ -27,7 +27,7 @@ import binaryninja as bn
 from .core.bytesrc import ReadFn, Region, merge_regions
 from .core.catalog import Catalog, build_catalog
 from .core.code import FunctionFacts
-from .core.errors import ParseError, ScanCancelled
+from .core.errors import Limit, ParseError, ScanCancelled
 from .core.inventory import Comment, Edit, NameTable, RenderMap, TagData, TagFunction, TypeTable
 from .core.options import Budget
 from .core.report import COMMENT_PREFIX, merge_comment, plain, strip_comment
@@ -354,10 +354,27 @@ class FactsReport:
     too_large: int = 0
     not_scanned: int = 0
     errors: int = 0
+    constants_capped: int = 0  # functions with more distinct constants than the per-function cap
+    constants_lost: int = 0
+    ops_capped: int = 0  # functions with more distinct rotations and shifts than the per-function cap
+    ops_lost: int = 0
 
     def skipped(self) -> Dict[str, int]:
         return {"functions without MLIL": self.no_mlil, "functions over the MLIL instruction cap": self.too_large,
                 "functions not scanned (maxFunctions)": self.not_scanned, "functions that failed": self.errors}
+
+    def limits(self, budget: Budget) -> List[Limit]:
+        """The per-function caps that were reached (their evidence was not scored)."""
+        found = []
+        if self.constants_capped:
+            found.append(Limit("constants-per-function", f"{self.constants_capped} functions had more than "
+                               f"{budget.constants_per_function} distinct constants; at least {self.constants_lost} "
+                               "constants were not scored"))
+        if self.ops_capped:
+            found.append(Limit("ops-per-function", f"{self.ops_capped} functions had more than "
+                               f"{budget.ops_per_function} distinct rotations and shifts; at least {self.ops_lost} "
+                               "of them were not scored"))
+        return found
 
 
 def _mlil_length(mlil) -> int:
@@ -424,6 +441,12 @@ def function_facts(bv, max_functions: int, budget: Budget, report: FactsReport, 
                 log("warn", f"could not read the MLIL of {getattr(function, 'start', 0):#x}: {exc}")
             continue
         report.scanned += 1
+        if facts.dropped:
+            report.constants_capped += 1
+            report.constants_lost += facts.dropped
+        if facts.ops_dropped:
+            report.ops_capped += 1
+            report.ops_lost += facts.ops_dropped
         yield facts
 
 

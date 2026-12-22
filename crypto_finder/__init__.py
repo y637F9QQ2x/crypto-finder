@@ -1,3 +1,3 @@
 """Crypto Finder: find cryptographic algorithms in a binary by their constants and tables."""
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"

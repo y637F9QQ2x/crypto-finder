@@ -345,6 +345,18 @@ def test_the_caps_hold_for_the_whole_run_across_segments(catalog):
     assert inventory.stats["regions"] == 12
 
 
+
+def test_the_per_function_caps_are_reported_and_logged(catalog):
+    """A function with more constants than the cap gets a limit in the report and a warning in the log."""
+    view = synth.view(bytes(64))
+    synth.add_function(view, 0x401000, "unrolled", [(0x100000 + i, 4) for i in range(6)])
+    task = plugin.ScanTask(view, apply=False)
+    task.budget = plugin.Budget(constants_per_function=4)
+    plugin._launch(view, task)
+    limits = [l for l in task.analysis.inventory.limits if l.name == "constants-per-function"]
+    assert len(limits) == 1 and "at least 2 constants were not scored" in limits[0].detail
+    assert ("warn", limits[0].detail, "Crypto Finder") in bn.LOG
+
 def test_the_settings_pass_the_strict_schema_check():
     for name, props in plugin.SETTINGS:
         assert bn.schema_problems(dict(props)) == [], name

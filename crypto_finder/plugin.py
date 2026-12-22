@@ -285,6 +285,9 @@ class _Task(bn.BackgroundTaskThread):
                                            self._cancelled, self._progress)
             findings = analyze_functions(facts, catalog, self._cancelled)
             skipped.update(facts_report.skipped())
+            for limit in facts_report.limits(self.budget):
+                adapter.log("warn", limit.detail)
+                limits.append(limit)
         mapped = [(h.address, h.matched_bytes) for h in hits if h.region_kind != "unmapped"]
         mapped += [(h.address, h.length) for h in pqc_hits if h.region_kind != "unmapped"]
         self._progress("Reading table references")

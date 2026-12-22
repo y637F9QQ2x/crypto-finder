@@ -216,6 +216,22 @@ def test_reader_contract_and_short_reads(catalog):
     assert progress == [len(data)]
 
 
+def test_a_short_read_inside_the_overlap_scans_every_byte_read(catalog):
+    """The region ends a little after a window boundary: the bytes read past it are still scanned."""
+    region = Region(0, 0x200000, "raw", 0, "r")
+    item = synth.pattern(catalog, "AES_SBOX", "u8")
+    data = bytearray(0x100200)
+    data[0x100010:0x100010 + len(item.data)] = item.data  # starts in the first window's overlap
+    data = bytes(data)
+    assert len(data) == 0x100200  # read past the first window's accepted part, inside its overlap
+    progress = []
+    result = scan_region(region, lambda a, n: data[a:a + n], catalog, progress=progress.append)
+    assert [(h.address, catalog.patterns[h.pid].name) for h in result.hits] == [(0x100010, "AES_SBOX")]
+    assert [l.name for l in result.limits] == ["short-read-r"]
+    assert "only 0x100200 of the 0x200000 bytes" in result.limits[0].detail
+    assert result.bytes_scanned == len(data) and progress[-1] == len(data)  # the limit and the count agree
+
+
 def test_an_unreadable_region_is_reported(catalog):
     result = scan_region(Region(0x1000, 0x300000, "segment", 0, "text"), lambda a, n: b"", catalog)
     assert result.bytes_scanned == 0 and [l.name for l in result.limits] == ["short-read-text"]

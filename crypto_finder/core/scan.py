@@ -323,7 +323,9 @@ def scan_region(region: Region, read: ReadFn, catalog: Catalog, budget: ScanBudg
         if should_cancel is not None and should_cancel():
             raise ScanCancelled("cancelled while scanning for tables")
         data = read_window(read, region, window)
-        accept_end = min(window.accept_end - window.offset, len(data))
+        short = len(data) < window.end - window.offset  # the region ends early: this is its last window
+        # A short read ends the region, so every byte that was read is accepted (also those in the overlap).
+        accept_end = len(data) if short else window.accept_end - window.offset
         if accept_end <= 0:
             _short_read(tally, region, window.offset)  # nothing more could be read
             break
@@ -338,7 +340,7 @@ def scan_region(region: Region, read: ReadFn, catalog: Catalog, budget: ScanBudg
         scanned += accept_end
         if progress is not None:
             progress(scanned)
-        if len(data) < window.end - window.offset:
+        if short:
             if window.offset + len(data) < region.length:
                 _short_read(tally, region, window.offset + len(data))
             break

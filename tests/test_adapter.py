@@ -212,6 +212,25 @@ def test_function_facts_skip_and_count():
         facts_of(view, cancelled=lambda: True)
 
 
+
+def test_function_facts_count_the_functions_over_the_per_function_caps():
+    """Constants and operations over the per-function caps are counted and become limits, never silent."""
+    view = synth.view(bytes(64))
+    synth.add_function(view, 0x401000, "big", [(0x100000 + i, 4) for i in range(7)] + [(0x100006, 4)] * 3,
+                       [("rol", 1, 4), ("rol", 2, 4), ("rol", 3, 4), ("rol", 3, 4)])
+    synth.add_function(view, 0x402000, "wide", [(0x200000 + i, 4) for i in range(5)])
+    synth.add_function(view, 0x403000, "small", [(0x5A827999, 4)], [("rol", 5, 4)])
+    budget = Budget(constants_per_function=4, ops_per_function=1)
+    found, report = facts_of(view, budget=budget)
+    # "big" holds 7 distinct immediates plus the shift amounts 1, 2 and 3 (also MLIL constants): 10 distinct
+    assert [f.dropped for f in found] == [6, 1, 0] and [f.ops_dropped for f in found] == [2, 0, 0]
+    assert (report.constants_capped, report.constants_lost, report.ops_capped, report.ops_lost) == (2, 7, 1, 2)
+    limits = report.limits(budget)
+    assert [l.name for l in limits] == ["constants-per-function", "ops-per-function"]
+    assert "2 functions had more than 4 distinct constants; at least 7 constants" in limits[0].detail
+    assert "1 functions had more than 1 distinct rotations and shifts; at least 2" in limits[1].detail
+    assert not facts_of(view)[1].limits(Budget())  # under the default caps nothing is lost
+
 class _UnreadMlil(bn.MediumLevelILFunction):
     """MLIL whose instructions must not be read: its length alone puts it over the cap."""
 

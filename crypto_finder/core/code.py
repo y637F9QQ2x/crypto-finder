@@ -100,7 +100,8 @@ class FunctionFacts:
     name: str
     constants: Tuple[ConstObs, ...]
     ops: Tuple[OpObs, ...]
-    dropped: int = 0
+    dropped: int = 0  # distinct constants over ``max_constants`` (not scored)
+    ops_dropped: int = 0  # distinct rotations and shifts over ``max_ops`` (not scored)
 
     @classmethod
     def create(cls, start: object, name: object, constants: Iterable[object], ops: Iterable[object],
@@ -117,17 +118,24 @@ class FunctionFacts:
             obs = _const(item)
             if obs is None or (obs.value, obs.width) in seen:
                 continue
+            seen.add((obs.value, obs.width))  # before the cap check: each lost constant is counted once
             if len(kept) >= max_constants:
                 dropped += 1
                 continue
-            seen.add((obs.value, obs.width))
             kept.append(obs)
         op_list: List[OpObs] = []
+        op_seen: Set[OpObs] = set()
+        ops_dropped = 0
         for item in ops:
             obs_op = _op(item)
-            if obs_op is not None and obs_op not in op_list and len(op_list) < max_ops:
-                op_list.append(obs_op)
-        return cls(start, name[:MAX_NAME], tuple(kept), tuple(op_list), dropped)
+            if obs_op is None or obs_op in op_seen:
+                continue
+            op_seen.add(obs_op)
+            if len(op_list) >= max_ops:
+                ops_dropped += 1
+                continue
+            op_list.append(obs_op)
+        return cls(start, name[:MAX_NAME], tuple(kept), tuple(op_list), dropped, ops_dropped)
 
 
 def normalize(value: int, width: int) -> Tuple[int, ...]:

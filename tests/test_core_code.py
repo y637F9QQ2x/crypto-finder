@@ -29,6 +29,7 @@ def test_function_facts_validation_and_caps():
     assert made.ops == (OpObs("rol", 30, 4), OpObs("shr", 1, 4))
     capped = FunctionFacts.create(0, "g", [(i + 0x10000, 4, 0) for i in range(10)], [], max_constants=4)
     assert len(capped.constants) == 4 and capped.dropped == 6
+    assert capped.ops_dropped == 0
     assert len(FunctionFacts.create(0, "x" * 10_000, [], []).name) == 512
     for bad in (dict(start=-1), dict(start="1"), dict(name=None), dict(constants=[(1, 4)]), dict(constants=["x"]),
                 dict(constants=[("1", 4, 0)]), dict(constants=[(1, True, 0)]), dict(ops=[(1, 2, 4)]),
@@ -37,6 +38,16 @@ def test_function_facts_validation_and_caps():
         args.update(bad)
         with pytest.raises(ParseError):
             FunctionFacts.create(**args)
+
+
+def test_caps_count_each_distinct_lost_item_once():
+    """A dropped constant or operation that repeats is one lost item, not one per occurrence."""
+    constants = [(0x10000 + i, 4, 0) for i in range(4)] + [(0x20000, 4, 8)] * 50 + [(0x30000, 4, 9)] * 3
+    ops = [("rol", 1, 4), ("rol", 2, 4)] + [("rol", 3, 4)] * 40 + [("ror", 28, 4), ("rol", 4, 4)] + [("shl", 4, 4)] * 5
+    made = FunctionFacts.create(0, "big", constants, ops, max_constants=4, max_ops=2)
+    assert len(made.constants) == 4 and made.dropped == 2
+    assert made.ops == (OpObs("rol", 1, 4), OpObs("rol", 2, 4))
+    assert made.ops_dropped == 3  # rol 3, rol 4 (also written as ror 28) and shl 4, each counted once
 
 
 def test_normalize():

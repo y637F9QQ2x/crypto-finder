@@ -96,3 +96,31 @@ def test_report_json_is_deterministic_and_complete(catalog):
     assert next(a for a in doc["algorithms"] if a["id"] == "tea+xtea+xxtea+rc5+rc6")["primitive"] == "block-cipher"
     assert doc["skipped"]["functions without MLIL"] == 2 and doc["limits"] == [{"name": "table-hits", "detail": "too many"}]
     assert json.dumps(doc, sort_keys=False) == json.dumps(report_json(inventory(catalog), info, settings))
+
+
+# --------------------------------------------------------------------------- reviewed improvements
+
+
+def test_json_algorithms_count_their_locations(catalog):
+    document = report_json(inventory(catalog), {"name": "x"}, {})
+    for algorithm in document["algorithms"]:
+        assert algorithm["locations_total"] == len(algorithm["locations"])
+        assert algorithm["locations_truncated"] is False
+    from dataclasses import replace
+    base = inventory(catalog)
+    cut = replace(base, algorithms=tuple(replace(a, locations_total=len(a.locations) + 7) for a in base.algorithms))
+    algorithm = report_json(cut, {"name": "x"}, {})["algorithms"][0]
+    assert algorithm["locations_truncated"] is True and algorithm["locations_total"] == len(algorithm["locations"]) + 7
+
+
+def test_long_fingerprint_and_table_lists_say_how_many_there_are(catalog):
+    from crypto_finder.core.code import Claim
+    from crypto_finder.core.inventory import FunctionRecord
+    from crypto_finder.core.report import _claim_text
+    fingerprints = tuple(("rol", n, 8) for n in range(1, 10))
+    claim = Claim(("sha3",), Level.HIGH, (), fingerprints, tuple(f"T{n}" for n in range(6)), ())
+    (text,) = _claim_text(FunctionRecord(0x401000, "f", (claim,)), Level.LOW)
+    assert "rol 6, ... (9 in all)" in text and "T3, ... (6 in all)" in text
+    short = Claim(("sha3",), Level.HIGH, (), fingerprints[:2], ("T0",), ())
+    (text,) = _claim_text(FunctionRecord(0x401000, "f", (short,)), Level.LOW)
+    assert "in all" not in text and text.endswith("uses T0")

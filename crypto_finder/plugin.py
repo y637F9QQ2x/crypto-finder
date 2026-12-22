@@ -30,7 +30,7 @@ from .core.bytesrc import Region, clip_regions
 from .core.cbom import cbom
 from .core.code import analyze_functions
 from .core.errors import Limit, ScanCancelled
-from .core.inventory import Inventory, annotation_plan, build_inventory
+from .core.inventory import MAX_LOCATIONS, Inventory, annotation_plan, build_inventory
 from .core.options import SETTINGS, Budget, ScanOptions, options_from_values
 from .core.report import markdown_report, plaintext_report, report_json
 from .core.scan import ScanTally, scan_region
@@ -101,7 +101,11 @@ def _title(bv) -> str:
 def _notify(text: str, *, level: str = "info") -> None:
     adapter.log(level, text)
     if adapter.ui_enabled():
-        adapter.show_message(MENU, text, error=level == "error", warning=level == "warn")
+        _show(text, level)
+
+
+def _show(text: str, level: str) -> None:
+    adapter.show_message(MENU, text, error=level == "error", warning=level == "warn")
 
 
 def _timestamp() -> str:
@@ -202,12 +206,20 @@ class _Task(bn.BackgroundTaskThread):
         self.analysis: Optional[Analysis] = None
         #: Whether the session's cached analysis may be used (read-only commands only).
         self.use_cache = True
+        #: Message boxes to show once the task has released the view: ``(text, level)``.
+        self.messages: List[Tuple[str, str]] = []
 
     def _progress(self, text: str) -> None:
         self.progress = f"{MENU}: {text}"
 
     def _cancelled(self) -> bool:
         return bool(self.cancelled)
+
+    def _say(self, text: str, *, level: str = "info") -> None:
+        """Log ``text`` now and show it in a message box (in the UI) after the view is released."""
+        adapter.log(level, text)
+        if adapter.ui_enabled():
+            self.messages.append((text, level))
 
     def run(self) -> None:
         try:
@@ -218,11 +230,18 @@ class _Task(bn.BackgroundTaskThread):
         except Exception:
             adapter.log("error", f"{type(self).__name__} failed:\n{traceback.format_exc()}")
             if adapter.ui_enabled():
-                adapter.show_message(MENU, "The command failed; the details are in the log.", error=True)
+                self.messages.append(("The command failed; the details are in the log.", "error"))
         finally:
             if self.guard is not None:
                 with _RUNNING_LOCK:
                     _RUNNING.discard(self.guard)
+        # A message box waits for the user; it is shown only after the per-view guard is released, so other
+        # commands on this view are not refused while it is open.
+        for text, level in self.messages:
+            try:
+                _show(text, level)
+            except Exception as exc:
+                adapter.log("warn", f"could not show a message box: {exc}")
 
     def _run(self) -> None:  # pragma: no cover - overridden
         raise NotImplementedError
@@ -291,13 +310,24 @@ class _Task(bn.BackgroundTaskThread):
         mapped = [(h.address, h.matched_bytes) for h in hits if h.region_kind != "unmapped"]
         mapped += [(h.address, h.length) for h in pqc_hits if h.region_kind != "unmapped"]
         self._progress("Reading table references")
-        refs = adapter.table_refs(bv, mapped, self.budget, self._cancelled) if self.options.scan_code else {}
+        capped: List[int] = []
+        refs = adapter.table_refs(bv, mapped, self.budget, self._cancelled, capped) if self.options.scan_code else {}
+        if capped:
+            limit = Limit("code-refs", f"{len(capped)} tables have {self.budget.code_refs} or more code references "
+                                       f"(at most {self.budget.code_refs} are read per table); the functions that "
+                                       "use them may be listed incompletely")
+            adapter.log("warn", limit.detail)
+            limits.append(limit)
         self._progress("Hashing the file")
         sha256 = adapter.sha256_of_file(bv, self._cancelled)
         stats = {"bytes scanned": scanned, "regions": len(regions), "patterns": len(catalog.patterns),
                  "functions scored": facts_report.scanned}
         self._progress("Building the inventory")
         inventory = build_inventory(catalog, hits, pqc_hits, findings, refs, skipped, limits, stats, self._cancelled)
+        cut = [a for a in inventory.algorithms if a.locations_dropped]
+        if cut:
+            adapter.log("warn", f"{len(cut)} algorithms list only their first {MAX_LOCATIONS} locations (tables "
+                                "first); the JSON report and the CBOM give the total")
         analysis = Analysis(inventory, adapter.file_info(bv, sha256))
         _cache(bv, self.options, analysis)
         self.analysis = analysis
@@ -366,10 +396,10 @@ class ExportTask(_Task):
             target.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
                               newline="\n")
         except OSError as exc:
-            _notify(f"Could not write {target}: {exc}", level="error")
+            self._say(f"Could not write {target}: {exc}", level="error")
             return
         what = "JSON report" if self.kind == "json" else "CycloneDX CBOM"
-        _notify(f"Wrote the {what} of {_file_name(self.bv)} to {target}.")
+        self._say(f"Wrote the {what} of {_file_name(self.bv)} to {target}.")
         self.completed = True
 
 
@@ -392,7 +422,7 @@ class RemoveTask(_Task):
             text = f"No {MENU} annotations were found in {name}; nothing was removed."
         if s.state_unreadable:
             text += " The stored state could not be read, so names and types were left alone."
-        _notify(text)
+        self._say(text)
         self.completed = True
 
 

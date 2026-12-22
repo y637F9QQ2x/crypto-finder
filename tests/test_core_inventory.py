@@ -224,3 +224,25 @@ def test_describe_layout():
     assert "odd bits first" in describe_layout("ilv_oe_le", 4, "le")
     assert describe_layout("w8_ms_le", 8, "le") == "64-bit little-endian limbs, most significant first"
     assert describe_layout("mystery", 4, None) == "mystery"
+
+
+# --------------------------------------------------------------------------- location cap
+
+
+def test_location_cap_keeps_tables_first_and_counts_the_rest(catalog):
+    from crypto_finder.core.inventory import MAX_LOCATIONS
+    tables = [hit(catalog, "AES_TE0", "le", 0x500000 + 0x1000 * i) for i in range(3)]
+    tables.append(hit(catalog, "AES_TE1", "le", 0x100, kind="unmapped"))
+    refs = {0x500000: [(0x401000 + 0x10 * i, f"f{i}") for i in range(MAX_LOCATIONS + 5)]}
+    inventory = build_inventory(catalog, tables, table_refs=refs)
+    aes = next(a for a in inventory.algorithms if a.name == "AES")
+    kinds = [kind for kind, _location, _context in aes.locations]
+    assert aes.locations_total == 4 + MAX_LOCATIONS + 5 and aes.locations_dropped == 9
+    assert len(aes.locations) == MAX_LOCATIONS and kinds.count("table") == 3 and "file-offset" not in kinds
+    assert aes.locations == tuple(sorted(aes.locations, key=lambda loc: (loc[0], loc[1])))
+
+
+def test_location_lists_under_the_cap_are_whole(catalog):
+    inventory = build_inventory(catalog, [hit(catalog, "AES_TE0", "le", 0x400100)])
+    aes = inventory.algorithms[0]
+    assert aes.locations_total == 1 and aes.locations_dropped == 0

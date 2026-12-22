@@ -47,6 +47,8 @@ __all__ = (
 #: Tables shorter than this many bytes give at most medium confidence.
 SHORT_TABLE = 32
 MAX_LOCATIONS = 64
+#: Which locations of an algorithm are kept first when there are more than :data:`MAX_LOCATIONS`.
+_LOCATION_PRIORITY = MappingProxyType({"table": 0, "function": 1, "file-offset": 2})
 ANNOTATED_KINDS = ("segment", "raw")
 _POLL = 1024
 
@@ -106,10 +108,17 @@ class AlgorithmRecord:
     locations: Tuple[Tuple[str, int, str], ...]
     parameter: Optional[str]
     quantum_vulnerable: bool
+    #: How many locations the evidence had before the list was cut to :data:`MAX_LOCATIONS` (0: not counted).
+    locations_total: int = 0
 
     @property
     def key(self) -> str:
         return "+".join(self.families)
+
+    @property
+    def locations_dropped(self) -> int:
+        """Locations left out of :attr:`locations` by the :data:`MAX_LOCATIONS` cap."""
+        return max(0, self.locations_total - len(self.locations))
 
 
 @dataclass(frozen=True, slots=True)
@@ -368,10 +377,15 @@ def _algorithms(tables: Sequence[TableRecord], functions: Sequence[FunctionRecor
             continue  # every member is reported on its own
         members = [families[f] for f in key if f in families]
         kinds = {m.kind for m in members}
-        locations = sorted(item["locations"], key=lambda loc: (loc[0], loc[1]))[:MAX_LOCATIONS]
+        everything = item["locations"]
+        # Tables are kept first, then functions, then file offsets, so a cut never drops the tables in favour of
+        # the many functions of a large library; the kept locations are listed in (kind, address) order.
+        kept = sorted(everything, key=lambda loc: (_LOCATION_PRIORITY.get(loc[0], 3), loc[1]))[:MAX_LOCATIONS]
+        locations = sorted(kept, key=lambda loc: (loc[0], loc[1]))
         out.append(AlgorithmRecord(key, display_names(key), kinds.pop() if len(kinds) == 1 else "mixed",
                                    item["level"], item["tables"], item["functions"], item["pqc"], tuple(locations),
-                                   _param(key, item["evidence"]), any(m.quantum_vulnerable for m in members)))
+                                   _param(key, item["evidence"]), any(m.quantum_vulnerable for m in members),
+                                   len(everything)))
     out.sort(key=lambda a: (-a.level, a.name))
     return out
 

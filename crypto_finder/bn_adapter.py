@@ -59,6 +59,7 @@ __all__ = [
     "read_state",
     "reader",
     "refresh_functions",
+    "refresh_functions_counted",
     "register_renderer",
     "remove_annotations",
     "render_constant",
@@ -451,8 +452,13 @@ def function_facts(bv, max_functions: int, budget: Budget, report: FactsReport, 
 
 
 def table_refs(bv, tables: Sequence[Tuple[int, int]], budget: Budget,
-               cancelled: Cancelled = None) -> Dict[int, List[Tuple[int, str]]]:
-    """``{table address: [(function start, name), ...]}`` from the code references into each table."""
+               cancelled: Cancelled = None,
+               capped: Optional[List[int]] = None) -> Dict[int, List[Tuple[int, str]]]:
+    """``{table address: [(function start, name), ...]}`` from the code references into each table.
+
+    The addresses of the tables whose references reached ``budget.code_refs``
+    (so their function lists may be incomplete) are appended to ``capped``.
+    """
     refs: Dict[int, List[Tuple[int, str]]] = {}
     for index, (address, length) in enumerate(tables):
         if cancelled is not None and index % _POLL == 0 and cancelled():
@@ -460,7 +466,11 @@ def table_refs(bv, tables: Sequence[Tuple[int, int]], budget: Budget,
         try:
             found = []
             seen: Set[int] = set()
+            raw = 0
             for ref in bv.get_code_refs(address, max(1, length), max_items=budget.code_refs):
+                raw += 1
+                if raw == budget.code_refs and capped is not None:
+                    capped.append(address)
                 function = ref.function
                 if function is None or function.start in seen:
                     continue
@@ -789,9 +799,23 @@ def sync_labels(bv) -> int:
 
 def refresh_functions(bv, starts: Sequence[int], limit: int = 256) -> int:
     """Re-analyze up to ``limit`` functions so open views pick up changed labels."""
+    return refresh_functions_counted(bv, starts, limit)[0]
+
+
+def refresh_functions_counted(bv, starts: Sequence[int], limit: int = 256) -> Tuple[int, int]:
+    """``(re-analyzed, left)``: like :func:`refresh_functions`, and how many functions the ``limit`` left out.
+
+    The functions left out show their changed labels after their next
+    analysis; a warning says how many there are.
+    """
     count = 0
-    for start in sorted(set(starts)):
+    ordered = sorted(set(starts))
+    left = 0
+    for position, start in enumerate(ordered):
         if count >= limit:
+            left = len(ordered) - position
+            log("warn", f"{left} functions were not re-rendered (at most {limit} are); they show the changed "
+                        "constant labels after their next analysis")
             break
         try:
             function = bv.get_function_at(start)
@@ -801,7 +825,7 @@ def refresh_functions(bv, starts: Sequence[int], limit: int = 256) -> int:
             count += 1
         except Exception as exc:
             log("debug", f"could not refresh the function at {start:#x}: {exc}")
-    return count
+    return count, left
 
 
 # --------------------------------------------------------------------------- applying
@@ -822,6 +846,8 @@ class ApplySummary:
     comments: int = 0
     render_functions: int = 0
     refreshed: int = 0
+    #: Functions with changed labels that were not re-rendered (refresh cap reached).
+    refresh_left: int = 0
     errors: int = 0
     report_trimmed: bool = False
     cancelled: bool = False
@@ -837,6 +863,9 @@ class ApplySummary:
                 ("Functions without constant labels (label cap reached)", str(self.labels_capped)),
                 ("Comments added or updated", str(self.comments)),
                 ("Functions with labelled constants", str(self.render_functions)),
+                ("Functions re-rendered", str(self.refreshed)),
+                ("Functions that show their labels after their next analysis (re-render cap reached)",
+                 str(self.refresh_left)),
                 (f"Errors (see the log; the first {MAX_LOGGED_ERRORS} are listed)", str(self.errors))]
         if self.report_trimmed:
             rows.append(("Stored report", "shortened to fit the view metadata (export the JSON report for all of it)"))
@@ -1159,7 +1188,7 @@ def apply_plan(bv, edits: Sequence[Edit], report: Dict[str, Any], *, render: boo
     _publish(key, new, image_base(bv))
     summary.render_functions = len([s for s, labels in new.items() if labels])
     changed = [start for start in set(old) | set(new) if dict(old.get(start, {})) != dict(new.get(start, {}))]
-    summary.refreshed = refresh_functions(bv, changed, budget.refresh)
+    summary.refreshed, summary.refresh_left = refresh_functions_counted(bv, changed, budget.refresh)
     return summary
 
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import random
 
@@ -412,3 +413,74 @@ def test_the_options_comment_matches_the_api(catalog, monkeypatch):
     """A getter of the wrong type returns a falsy value in Binary Ninja; one that raises leaves the default."""
     monkeypatch.setattr(bn.Settings, "get_string", lambda self, key, resource=None: 1 / 0)
     assert plugin.Options.from_settings().min_confidence == Level.MEDIUM
+
+
+# --------------------------------------------------------------------------- reviewed improvements
+
+
+@pytest.mark.parametrize("command", ["export", "remove", "fail"])
+def test_message_boxes_wait_until_the_view_is_released(catalog, monkeypatch, tmp_path, command):
+    """A modal box opened by a task must not keep other commands on the view refused."""
+    bn.set_ui(True)
+    view = crypto_view(catalog)
+    key = plugin._view_key(view)
+    held = []
+    real = adapter.show_message
+
+    def record(title, text, **kwargs):
+        held.append((text, key in plugin._RUNNING))
+        real(title, text, **kwargs)
+
+    monkeypatch.setattr(adapter, "show_message", record)
+    if command == "export":
+        bn.queue_response("get_save_filename_input", str(tmp_path / "r.json"))
+        assert plugin.export_json_command(view).completed
+    elif command == "remove":
+        assert plugin.remove_command(view).completed
+    else:
+        monkeypatch.setattr(adapter, "mapped_regions", lambda bv: 1 / 0)
+        assert not plugin.scan_command(view).completed
+    assert held and all(not busy for _text, busy in held)
+    assert not plugin._RUNNING
+
+
+def test_task_messages_are_logged_but_not_shown_headless(catalog, tmp_path):
+    view = crypto_view(catalog)
+    bn.queue_response("get_save_filename_input", str(tmp_path / "r.json"))
+    task = plugin.export_json_command(view)
+    assert task.completed and task.messages == [] and not bn.MESSAGES
+    assert any("Wrote the JSON report" in t for _l, t, _g in bn.LOG)
+
+
+def test_a_failing_message_box_is_logged(catalog, monkeypatch, tmp_path):
+    bn.set_ui(True)
+    view = crypto_view(catalog)
+    monkeypatch.setattr(adapter, "show_message", lambda *a, **k: 1 / 0)
+    bn.queue_response("get_save_filename_input", str(tmp_path / "r.json"))
+    assert plugin.export_json_command(view).completed and not plugin._RUNNING
+    assert any("could not show a message box" in t for level, t, _g in bn.LOG if level == "warn")
+
+
+def test_tables_with_too_many_code_references_are_a_limit(catalog, monkeypatch):
+    view = crypto_view(catalog)
+    for index in range(8):
+        view.code_refs.append((0x405020 + index, 0x400100))
+    default = plugin.Budget
+    monkeypatch.setattr(plugin, "Budget", lambda: dataclasses.replace(default(), code_refs=4))
+    task = plugin.ScanTask(view, apply=False)
+    plugin._launch(view, task)
+    limits = [limit for limit in task.analysis.inventory.limits if limit.name == "code-refs"]
+    assert len(limits) == 1 and limits[0].detail.startswith("1 tables have 4 or more code references")
+    assert any("code references" in t for level, t, _g in bn.LOG if level == "warn")
+
+
+def test_cut_location_lists_are_logged(catalog, monkeypatch):
+    view = crypto_view(catalog)
+    monkeypatch.setattr("crypto_finder.core.inventory.MAX_LOCATIONS", 1)
+    view.add_fake_function(0x406000, "aes_decrypt")
+    view.code_refs.append((0x406010, 0x400100))
+    task = plugin.ScanTask(view, apply=False)
+    plugin._launch(view, task)
+    aes = next(a for a in task.analysis.inventory.algorithms if a.name == "AES")
+    assert aes.locations_total == 3 and [k for k, _l, _c in aes.locations] == ["table"]
+    assert any("list only their first" in t for level, t, _g in bn.LOG if level == "warn")

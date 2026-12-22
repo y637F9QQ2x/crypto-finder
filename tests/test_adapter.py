@@ -880,3 +880,36 @@ def test_a_table_the_plugin_named_is_renamed_when_the_evidence_changes():
     collide.define_user_symbol(bn.Symbol(bn.SymbolType.DataSymbol, 0x400200, "SHA256_IV"))  # another copy's name
     adapter.apply_plan(collide, (NameTable(0x400100, "SHA256_IV"),), {})
     assert collide.get_symbol_at(0x400100).name == "SHA256_IV_400100"
+
+
+# --------------------------------------------------------------------------- reviewed improvements
+
+
+def test_table_refs_reports_tables_at_the_reference_cap():
+    view = synth.view(bytes(0x100))
+    view.add_fake_function(0x401000, "user")
+    view.code_refs += [(0x401010 + i, 0x400010) for i in range(4)] + [(0x401000, 0x4000F0)]
+    capped = []
+    budget = Budget(code_refs=4)
+    refs = adapter.table_refs(view, [(0x400010, 4), (0x4000F0, 4)], budget, None, capped)
+    assert refs == {0x400010: [(0x401000, "user")], 0x4000F0: [(0x401000, "user")]} and capped == [0x400010]
+    assert adapter.table_refs(view, [(0x400010, 4)], budget) == {0x400010: [(0x401000, "user")]}  # no list given
+
+
+def test_refresh_reports_the_functions_past_the_cap():
+    view = applied_view()
+    view.add_fake_function(0x402000, "b")
+    view.add_fake_function(0x403000, "c")
+    assert adapter.refresh_functions_counted(view, [0x403000, 0x401000, 0x402000], limit=2) == (2, 1)
+    assert view.get_function_at(0x403000).reanalyze_count == 0
+    assert any("1 functions were not re-rendered" in t for level, t, _g in bn.LOG if level == "warn")
+    assert adapter.refresh_functions_counted(view, [0x401000], limit=2) == (1, 0)
+
+
+def test_apply_summary_lists_the_functions_left_to_re_render():
+    view = applied_view()
+    summary = adapter.apply_plan(view, plan(), {}, budget=Budget(refresh=0))
+    rows = dict(summary.rows())
+    assert summary.refreshed == 0 and summary.refresh_left == 1
+    assert rows["Functions re-rendered"] == "0"
+    assert rows["Functions that show their labels after their next analysis (re-render cap reached)"] == "1"

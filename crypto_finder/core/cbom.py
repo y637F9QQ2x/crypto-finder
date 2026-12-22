@@ -7,7 +7,8 @@ object identifier (hash functions; for SHA-2 when the parameter set is
 fixed, and the component is then named after it, such as SHA-384),
 ``nistQuantumSecurityLevel`` 0 for the quantum-vulnerable public-key families
 (elliptic curves, Diffie-Hellman, RSA), the evidence locations as
-occurrences, and the plugin's confidence as a property.  Checksums and
+occurrences (at most 64; the property ``crypto-finder:locationsTruncated``
+gives the number left out), and the plugin's confidence as a property.  Checksums and
 pseudo-random generators are not cryptographic assets and are left out.  A
 component records evidence of presence, not proof of use.
 
@@ -96,6 +97,9 @@ def _component(record: AlgorithmRecord) -> Dict[str, Any]:
     if len(record.families) > 1:
         component["properties"].append({"name": "crypto-finder:alternatives", "value": " or ".join(
             m.name for m in members)})
+    dropped = max(record.locations_total, len(record.locations)) - len(occurrences)
+    if dropped > 0:
+        component["properties"].append({"name": "crypto-finder:locationsTruncated", "value": str(dropped)})
     if occurrences:
         component["evidence"] = {"occurrences": occurrences}
     return component

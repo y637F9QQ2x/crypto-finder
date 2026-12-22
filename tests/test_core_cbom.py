@@ -118,3 +118,30 @@ def build_inventory_empty():
     from crypto_finder.core.catalog import build_catalog
 
     return build_inventory(build_catalog(include_pqc=False), [])
+
+
+def test_cut_location_lists_are_marked(catalog):
+    from dataclasses import replace
+    inventory = full_inventory(catalog)
+    document = cbom(inventory, INFO, "1.0", "2026-01-01T00:00:00Z")
+    for component in document["components"]:
+        assert all(p["name"] != "crypto-finder:locationsTruncated" for p in component["properties"])
+    cut = replace(inventory, algorithms=tuple(replace(a, locations_total=len(a.locations) + 3)
+                                              for a in inventory.algorithms))
+    document = cbom(cut, INFO, "1.0", "2026-01-01T00:00:00Z")
+    for component in document["components"]:
+        assert {"name": "crypto-finder:locationsTruncated", "value": "3"} in component["properties"]
+
+
+def test_sha512_t_evidence_names_the_parameter_set(catalog):
+    for bits, oid in ((224, "2.16.840.1.101.3.4.2.5"), (256, "2.16.840.1.101.3.4.2.6")):
+        inventory = build_inventory(catalog, [table(catalog, f"SHA512_{bits}_IV", "le", 0x1000),
+                                              table(catalog, "SHA512_K", "le", 0x2000)])
+        (record,) = inventory.algorithms
+        assert record.parameter == f"512/{bits}"
+        (component,) = cbom(inventory, INFO, "1.0", "2026-01-01T00:00:00Z")["components"]
+        assert component["name"] == f"SHA-512/{bits}" and component["cryptoProperties"]["oid"] == oid
+    code = FunctionFacts.create(0x401000, "init", [(v, 8, 0) for v in sha_constants()["SHA512_K"][:2]] +
+                                [(0x22312194FC2BF72C, 8, 0), (0x9F555FA3C84C64C2, 8, 0)], [])
+    inventory = build_inventory(catalog, [], findings=[score_function(code, catalog)])
+    assert inventory.algorithms[0].parameter == "512/256"

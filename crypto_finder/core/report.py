@@ -84,6 +84,11 @@ def _level_note(min_level: Level) -> str:
     return f"evidence at {min_level.label} confidence or above is annotated"
 
 
+def _more(count: int, shown: int) -> str:
+    """``", ... (N in all)"`` when only ``shown`` of ``count`` items are listed."""
+    return f", ... ({count} in all)" if count > shown else ""
+
+
 def _claim_text(record: FunctionRecord, minimum: Level, maximum: Optional[Level] = None) -> List[str]:
     out = []
     for claim in record.claims:
@@ -94,9 +99,10 @@ def _claim_text(record: FunctionRecord, minimum: Level, maximum: Optional[Level]
             bits.append(f"{len(claim.constants)} constants ({', '.join(claim.constants[:3])}"
                         f"{', ...' if len(claim.constants) > 3 else ''})")
         if claim.fingerprints:
-            bits.append("rotations/shifts " + ", ".join(f"{op} {amount}" for op, amount, _w in claim.fingerprints[:6]))
+            bits.append("rotations/shifts " + ", ".join(f"{op} {amount}" for op, amount, _w in claim.fingerprints[:6])
+                        + _more(len(claim.fingerprints), 6))
         if claim.tables:
-            bits.append("uses " + ", ".join(claim.tables[:4]))
+            bits.append("uses " + ", ".join(claim.tables[:4]) + _more(len(claim.tables), 4))
         out.append(f"{claim.label} ({claim.level.label}): " + "; ".join(bits))
     return out
 
@@ -284,6 +290,8 @@ def _algorithm_json(a: AlgorithmRecord) -> Dict[str, Any]:
         "functions": a.functions,
         "locations": [{"kind": kind, "location": hexs(location), "context": plain(context)}
                       for kind, location, context in a.locations],
+        "locations_total": max(a.locations_total, len(a.locations)),
+        "locations_truncated": a.locations_dropped > 0,
     }
 
 

@@ -159,6 +159,9 @@ DANGEROUS_MODULES = {
 }
 DANGEROUS_OS = {"system", "popen", "spawnl", "spawnv", "execv", "execve", "execl", "startfile", "fork", "remove",
                 "unlink", "rmdir", "removedirs"}
+# Every other os function that starts a process, signals one or changes a file in place.
+DANGEROUS_OS |= {"spawnle", "spawnlp", "spawnlpe", "spawnve", "spawnvp", "spawnvpe", "execle", "execlp", "execlpe",
+                 "execvp", "execvpe", "posix_spawn", "posix_spawnp", "forkpty", "kill", "killpg", "truncate"}
 
 
 def _functions_with_calls(tree: ast.AST):
@@ -352,3 +355,31 @@ def test_the_fake_api_is_the_one_under_test():
     fakes = os.path.join(ROOT, "tests", "fake_binaryninja")
     assert os.path.abspath(binaryninja.__file__).startswith(fakes)
     assert not os.path.exists(os.path.join(fakes, "binaryninjaui")) and not os.path.exists(os.path.join(fakes, "PySide6"))
+
+
+@pytest.mark.parametrize("path", PACKAGE_FILES, ids=_rel)
+def test_no_dangerous_os_call_anywhere_in_a_module(path):
+    """Also module-level calls, ``from os import ...`` and ``import os as ...`` aliases."""
+    tree = _tree(path)
+    aliases = {"os"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            aliases |= {a.asname for a in node.names if a.name == "os" and a.asname}
+        if isinstance(node, ast.ImportFrom) and node.module == "os":
+            bad = {a.name for a in node.names} & (DANGEROUS_OS | {"*"})
+            assert not bad, f"{_rel(path)}:{node.lineno} imports {sorted(bad)} from os"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in aliases:
+            assert node.attr not in DANGEROUS_OS, f"{_rel(path)}:{node.lineno} uses os.{node.attr}"
+
+
+def test_the_os_rule_catches_module_level_calls_and_imports(tmp_path):
+    """The stricter rule itself: each form below is reported."""
+    for source in ("import os\nos.spawnvp(0, 'x', [])\n", "from os import execvp\n", "import os as o\no.kill(1, 9)\n",
+                   "from os import *\n"):
+        target = tmp_path / "probe.py"
+        target.write_text(source, encoding="utf-8")
+        with pytest.raises(AssertionError):
+            test_no_dangerous_os_call_anywhere_in_a_module(str(target))
+    target.write_text("import os\nos.path.join('a', 'b')\n", encoding="utf-8")
+    test_no_dangerous_os_call_anywhere_in_a_module(str(target))

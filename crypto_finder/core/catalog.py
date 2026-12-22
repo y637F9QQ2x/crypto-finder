@@ -39,6 +39,7 @@ __all__ = (
     "TableSpec",
     "build_catalog",
     "code_specs",
+    "des_sp_tables",
     "group_name",
     "is_generic",
     "layout_info",
@@ -311,6 +312,33 @@ def _des() -> Iterator[TableSpec]:
                         ("PC1", spec.DES_PC1), ("PC2", spec.DES_PC2)):
         yield TableSpec(f"DES_{name}", "des", table, 1, layouts=("u8",))
         yield TableSpec(f"DES_{name}_ZERO_BASED", "des", tuple(v - 1 for v in table), 1, layouts=("u8",))
+    # SP1..SP8 stored one after another. Only whole sets count: a single SP table is sparse (few bits per word),
+    # so 8 of its bytes make no distinctive anchor, while the whole set has one.
+    sp = des_sp_tables()
+    for suffix, tables in (("", sp), ("_ROL1", tuple(tuple(mg.rotl(v, 1, 32) for v in t) for t in sp))):
+        yield TableSpec(f"DES_SP{suffix}", "des", tuple(v for t in tables for v in t), 4, whole=True)
+
+
+def des_sp_tables() -> Tuple[Tuple[int, ...], ...]:
+    """The combined S-box and P tables SP1..SP8 of table-driven DES (FIPS 46-3 S-boxes followed by P).
+
+    ``SP<n>[b]`` is P applied to the output of S<n> for the 6-bit input ``b``
+    (first bit most significant), placed at the 4 bits S<n> fills.  The
+    ``_ROL1`` variants are these words rotated left by one bit, the layout of
+    Outerbridge's d3des and of the libraries derived from it (mbedTLS
+    ``SB1``..``SB8``, libtomcrypt), which keep both halves rotated by one bit.
+    """
+    tables = []
+    for number, box in enumerate(spec.DES_SBOXES):
+        table = []
+        for b in range(64):
+            value = box[(((b >> 4) & 2) | (b & 1)) * 16 + ((b >> 1) & 15)] << (28 - 4 * number)
+            word = 0
+            for position, source in enumerate(spec.DES_P):
+                word |= ((value >> (32 - source)) & 1) << (31 - position)
+            table.append(word)
+        tables.append(tuple(table))
+    return tuple(tables)
 
 
 def _blowfish_words() -> Tuple[int, ...]:
@@ -427,6 +455,8 @@ def _hashes() -> Iterator[TableSpec]:
     yield TableSpec("SHA512_IV", "sha512", c["SHA512_IV"], 8, layouts=_U64_LAYOUTS)
     yield TableSpec("BLAKE2B_IV", "blake2b", c["SHA512_IV"], 8, layouts=_U64_LAYOUTS)
     yield TableSpec("SHA384_IV", "sha512", c["SHA384_IV"], 8, layouts=_U64_LAYOUTS)
+    yield TableSpec("SHA512_224_IV", "sha512", spec.SHA512_224_IV, 8, layouts=_U64_LAYOUTS)
+    yield TableSpec("SHA512_256_IV", "sha512", spec.SHA512_256_IV, 8, layouts=_U64_LAYOUTS)
     yield TableSpec("KECCAK_RC", "sha3", mg.keccak_rc(), 8,
                     layouts=_U64_LAYOUTS + ("ilv_eo_le", "ilv_oe_le", "ilv_eo_be", "ilv_oe_be"))
     yield TableSpec("BLAKE256_C", "blake256", _blowfish_words()[:16], 4)
@@ -544,6 +574,8 @@ def code_specs() -> Tuple[CodeSpec, ...]:
     add("sha512", "SHA512_K", c["SHA512_K"], 8)
     add("sha512", "SHA512_IV", c["SHA512_IV"], 8)
     add("sha512", "SHA384_IV", c["SHA384_IV"], 8)
+    add("sha512", "SHA512_224_IV", spec.SHA512_224_IV, 8)
+    add("sha512", "SHA512_256_IV", spec.SHA512_256_IV, 8)
     add("sha3", "KECCAK_RC", mg.keccak_rc(), 8, interleave=True)
     add("blake2s", "BLAKE2S_IV", c["SHA256_IV"], 4)
     out.append(CodeSpec("BLAKE2S_256_H0", "blake2s", c["SHA256_IV"][0] ^ 0x01010020, 4))

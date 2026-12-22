@@ -260,3 +260,43 @@ def test_every_table_spec_is_well_formed():
         bits = 8 * table.elem_size
         for value in table.elements:
             assert (-(1 << (bits - 1)) <= value < (1 << (bits - 1))) if table.signed else 0 <= value < (1 << bits)
+
+
+# --------------------------------------------------------------------------- reviewed additions
+
+
+@pytest.mark.parametrize("suffix,rotation", [("", 0), ("_ROL1", 1)])
+def test_des_sp_tables_encrypt_the_worked_examples(tables, suffix, rotation):
+    t = _des_tables(tables)
+    del t["p"], t["sboxes"]
+    whole = tables[f"DES_SP{suffix}"].elements
+    assert len(whole) == 8 * 64 and tables[f"DES_SP{suffix}"].whole
+    sp = [whole[64 * n:64 * (n + 1)] for n in range(8)]
+    for block, key, expected in ((0x0123456789ABCDEF, 0x133457799BBCDFF1, 0x85E813540F0AB405),
+                                 (0x4E6F772069732074, 0x0123456789ABCDEF, 0x3FA40E8A984D4815)):
+        assert refimpl.des_encrypt_sp(block, key, sp=sp, rotation=rotation, **t) == expected
+
+
+def test_des_sp_rol1_tables_are_the_d3des_layout(tables):
+    """The first words of SP1 and SP2 as Outerbridge's d3des (and mbedTLS SB1, SB2) list them."""
+    words = tables["DES_SP_ROL1"].elements
+    assert words[:4] == (0x01010400, 0x00000000, 0x00010000, 0x01010404)
+    assert words[64:68] == (0x80108020, 0x80008000, 0x00008000, 0x00108020)
+
+
+@pytest.mark.parametrize("bits", [224, 256])
+def test_sha512_t_ivs_are_the_iv_generation_function_output(bits):
+    """FIPS 180-4 5.3.6: SHA-512 with the IV xor a5a5... over the string "SHA-512/t"."""
+    c = sha_constants()
+    iv = [v ^ 0xA5A5A5A5A5A5A5A5 for v in c["SHA512_IV"]]
+    generated = refimpl.sha512(f"SHA-512/{bits}".encode(), iv, c["SHA512_K"])
+    expected = spec.SHA512_224_IV if bits == 224 else spec.SHA512_256_IV
+    assert generated == b"".join(v.to_bytes(8, "big") for v in expected)
+    for message in MESSAGES:
+        digest = refimpl.sha512(message, expected, c["SHA512_K"])[:bits // 8]
+        name = f"sha512_{bits}"
+        if name in hashlib.algorithms_available:
+            assert digest == hashlib.new(name, message).digest()
+    assert refimpl.sha512(b"abc", expected, c["SHA512_K"])[:bits // 8].hex() == (
+        "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa" if bits == 224 else
+        "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23")

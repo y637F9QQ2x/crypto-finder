@@ -467,6 +467,30 @@ def des_encrypt(block: int, key: int, ip: Sequence[int], fp: Sequence[int], e: S
     return _permute((right << 32) | left, fp, 64)
 
 
+def des_encrypt_sp(block: int, key: int, ip: Sequence[int], fp: Sequence[int], e: Sequence[int],
+                   pc1: Sequence[int], pc2: Sequence[int], shifts: Sequence[int], sp: Sequence[Sequence[int]],
+                   rotation: int = 0) -> int:
+    """DES whose round function is eight lookups in combined S-box and P tables (each word rotated left by
+    ``rotation`` bits, as d3des-style tables are)."""
+    cd = _permute(key, pc1, 64)
+    c, d = cd >> 28, cd & 0xFFFFFFF
+    subkeys = []
+    for shift in shifts:
+        c = ((c << shift) | (c >> (28 - shift))) & 0xFFFFFFF
+        d = ((d << shift) | (d >> (28 - shift))) & 0xFFFFFFF
+        subkeys.append(_permute((c << 28) | d, pc2, 56))
+    value = _permute(block, ip, 64)
+    left, right = value >> 32, value & M32
+    for subkey in subkeys:
+        x = _permute(right, e, 32) ^ subkey
+        out = 0
+        for i in range(8):
+            out ^= sp[i][(x >> (42 - 6 * i)) & 0x3F]
+        out = rotr32(out, rotation) if rotation else out
+        left, right = right, left ^ out
+    return _permute((right << 32) | left, fp, 64)
+
+
 # --------------------------------------------------------------------------- Blowfish
 
 

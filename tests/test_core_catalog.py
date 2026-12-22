@@ -194,3 +194,25 @@ def test_patterns_without_an_anchor_are_dropped(monkeypatch):
                                                                                 layouts=("u8",))))
     built = build_catalog()
     assert [p.name for p in built.patterns] == ["A"] and built.dropped == (("Z", "u8"),)
+
+
+def test_des_sp_sets_and_sha512_t_ivs_are_searched(catalog):
+    names = {(p.name, p.layout): p for p in catalog.patterns}
+    for name in ("DES_SP", "DES_SP_ROL1"):
+        for layout in ("le", "be"):
+            pattern = names[(name, layout)]
+            assert pattern.length == pattern.min_bytes == 2048 and pattern.families == ("des",)
+    for name in ("SHA512_224_IV", "SHA512_256_IV"):
+        assert {layout for n, layout in names if n == name} == {"le", "be", "hl_le", "lh_be"}
+    assert not [n for n, _layout in catalog.dropped if n.startswith(("DES_SP", "SHA512_2"))]
+
+
+def test_des_sp_set_and_sha512_256_iv_are_found_in_bytes(catalog):
+    from crypto_finder.core.scan import scan_bytes
+    sp = next(p for p in catalog.patterns if p.name == "DES_SP_ROL1" and p.layout == "le")
+    iv = next(p for p in catalog.patterns if p.name == "SHA512_256_IV" and p.layout == "be")
+    data = bytes(100) + sp.data + bytes(28) + iv.data + bytes(50)
+    found = {(catalog.patterns[h.pid].name, h.address, h.complete) for h in scan_bytes(data, catalog).hits}
+    assert ("DES_SP_ROL1", 100, True) in found and ("SHA512_256_IV", 100 + 2048 + 28, True) in found
+    cut = bytes(100) + sp.data[:-4] + bytes(64)
+    assert "DES_SP_ROL1" not in {catalog.patterns[h.pid].name for h in scan_bytes(cut, catalog).hits}

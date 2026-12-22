@@ -85,15 +85,19 @@ All commands are in the `Plugins > Crypto Finder` menu; the settings are under
   evidence fixes them, the object identifier of hash functions (for SHA-2
   only when the parameter set is fixed, and the component is then named
   after it, such as SHA-384), `nistQuantumSecurityLevel` 0 for elliptic
-  curves, Diffie-Hellman and RSA, and every evidence location. Each export
-  gets its own serial number.
+  curves, Diffie-Hellman and RSA, and the evidence locations. Each export
+  gets its own serial number. An algorithm lists at most 64 locations
+  (tables first, then functions, then file offsets); the JSON report gives
+  `locations_total` and `locations_truncated`, the CBOM the property
+  `crypto-finder:locationsTruncated` with the number left out, and the log
+  says when this happened.
 
 Families:
 
 | Kind | Algorithms |
 |---|---|
-| Hash functions | MD4, MD5, SHA-1, RIPEMD-160, SHA-224/SHA-256, SHA-384/SHA-512, SHA-3/Keccak, BLAKE2s, BLAKE2b, BLAKE-256, Whirlpool |
-| Block ciphers | AES, DES/3DES, Blowfish, Twofish (q0, q1), Camellia (Sigma), TEA, XTEA, XXTEA, RC5, RC6 |
+| Hash functions | MD4, MD5, SHA-1, RIPEMD-160, SHA-224/SHA-256, SHA-384/SHA-512 (also SHA-512/224 and SHA-512/256), SHA-3/Keccak, BLAKE2s, BLAKE2b, BLAKE-256, Whirlpool |
+| Block ciphers | AES, DES/3DES (also the combined SP tables), Blowfish, Twofish (q0, q1), Camellia (Sigma), TEA, XTEA, XXTEA, RC5, RC6 |
 | Stream ciphers | ChaCha20, Salsa20 |
 | Public key | NIST P-256 and P-384, secp256k1, X25519/Ed25519, Diffie-Hellman MODP groups (768 to 8192 bits), RSA PKCS#1 v1.5 DigestInfo |
 | Post-quantum | ML-KEM (FIPS 203), ML-DSA (FIPS 204) |
@@ -132,11 +136,14 @@ Notes:
   later were not scored.
 - Every scan has work caps (4096 tables per run and 256 copies of one table,
   1024 ML-KEM and ML-DSA tables and a cap on the work of that search, 2 GiB
-  of bytes) and so does annotating (20,000 tables, 20,000 functions, 200,000
-  constant labels and 10,000 tags per run). A scan cap that is reached is
-  listed under "Skipped and limits" in the report and an annotation cap under
-  "Changes"; when a table cap is reached, a complete copy of a table still
-  replaces a truncated one.
+  of bytes; per function 200,000 MLIL instructions, 4096 constants and 256
+  rotation and shift amounts; 256 code references per table) and so does
+  annotating (20,000 tables, 20,000 functions, 200,000 constant labels and
+  10,000 tags per run, and at most 256 functions re-rendered so that their
+  changed labels show at once; the others show them after their next
+  analysis). A scan cap that is reached is listed under "Skipped and limits"
+  in the report and an annotation cap under "Changes"; when a table cap is
+  reached, a complete copy of a table still replaces a truncated one.
 - Without a user interface (headless scripts) the report goes to the log and
   no message boxes are shown.
 - Remove Annotations removes a name or a type only where it is still the one
@@ -219,9 +226,13 @@ default and reported once in the log.
   bytes to search for reliably.
 - The ML-KEM and ML-DSA search assumes element-aligned tables; roots
   interleaved with other values are not counted.
-- DES combined S-box and permutation (SP) tables, the Camellia S-boxes, the
-  signed limb forms of ref10 Curve25519 code and the RFC 7919 groups are not
-  covered.
+- DES combined S-box and permutation (SP) tables are found when all eight
+  are stored one after another in order, in the standard bit order or
+  rotated by one bit (Outerbridge's d3des and the libraries derived from it,
+  such as mbedTLS and libtomcrypt); a single SP table on its own and other
+  layouts (OpenSSL's `DES_SPtrans`, which uses a different input bit order)
+  are not. The Camellia S-boxes, the signed limb forms of ref10 Curve25519
+  code and the RFC 7919 groups are not covered.
 - The ML-KEM and ML-DSA parameter sets (512, 768, 1024; 44, 65, 87) share
   their tables, so only the scheme is reported.
 - Tables in file bytes outside the segments are reported with their file

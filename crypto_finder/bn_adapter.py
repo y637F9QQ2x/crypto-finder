@@ -47,6 +47,7 @@ __all__ = [
     "analysis_busy",
     "apply_plan",
     "catalog",
+    "count_noun",
     "ensure_renderer",
     "file_info",
     "function_count",
@@ -99,6 +100,11 @@ _SHIFTS = {_OP.MLIL_ROL: "rol", _OP.MLIL_ROR: "ror", _OP.MLIL_LSL: "shl", _OP.ML
 def log(level: str, message: str) -> None:
     writer = {"debug": bn.log_debug, "info": bn.log_info, "warn": bn.log_warn, "error": bn.log_error}[level]
     writer(message, LOGGER_NAME)
+
+
+def count_noun(count: int, one: str, many: str) -> str:
+    """``count`` followed by ``one`` when it is 1, else by ``many`` (e.g. ``'table has'`` / ``'tables have'``)."""
+    return f"{count} {one if count == 1 else many}"
 
 
 def ui_enabled() -> bool:
@@ -797,6 +803,13 @@ def sync_labels(bv) -> int:
         return 0
 
 
+def _has_function(bv, start: int) -> bool:
+    try:
+        return bv.get_function_at(start) is not None
+    except Exception:
+        return True
+
+
 def refresh_functions(bv, starts: Sequence[int], limit: int = 256) -> int:
     """Re-analyze up to ``limit`` functions so open views pick up changed labels."""
     return refresh_functions_counted(bv, starts, limit)[0]
@@ -813,9 +826,11 @@ def refresh_functions_counted(bv, starts: Sequence[int], limit: int = 256) -> Tu
     left = 0
     for position, start in enumerate(ordered):
         if count >= limit:
-            left = len(ordered) - position
-            log("warn", f"{left} functions were not re-rendered (at most {limit} are); they show the changed "
-                        "constant labels after their next analysis")
+            # Only starts that still hold a function are left out; a start whose lookup fails is counted.
+            left = sum(1 for rest in ordered[position:] if _has_function(bv, rest))
+            if left:
+                log("warn", f"{count_noun(left, 'function was', 'functions were')} not re-rendered (at most "
+                            f"{limit} are); they show the changed constant labels after their next analysis")
             break
         try:
             function = bv.get_function_at(start)

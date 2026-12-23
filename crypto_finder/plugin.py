@@ -236,7 +236,10 @@ class _Task(bn.BackgroundTaskThread):
                 with _RUNNING_LOCK:
                     _RUNNING.discard(self.guard)
         # A message box waits for the user; it is shown only after the per-view guard is released, so other
-        # commands on this view are not refused while it is open.
+        # commands on this view are not refused while it is open, and after the task is finished, so the task
+        # does not stay in the status bar until the box is closed (finish() may be called again afterwards).
+        if self.messages:
+            self.finish()
         for text, level in self.messages:
             try:
                 _show(text, level)
@@ -313,7 +316,8 @@ class _Task(bn.BackgroundTaskThread):
         capped: List[int] = []
         refs = adapter.table_refs(bv, mapped, self.budget, self._cancelled, capped) if self.options.scan_code else {}
         if capped:
-            limit = Limit("code-refs", f"{len(capped)} tables have {self.budget.code_refs} or more code references "
+            limit = Limit("code-refs", f"{adapter.count_noun(len(capped), 'table has', 'tables have')} "
+                                       f"{self.budget.code_refs} or more code references "
                                        f"(at most {self.budget.code_refs} are read per table); the functions that "
                                        "use them may be listed incompletely")
             adapter.log("warn", limit.detail)
@@ -326,8 +330,9 @@ class _Task(bn.BackgroundTaskThread):
         inventory = build_inventory(catalog, hits, pqc_hits, findings, refs, skipped, limits, stats, self._cancelled)
         cut = [a for a in inventory.algorithms if a.locations_dropped]
         if cut:
-            adapter.log("warn", f"{len(cut)} algorithms list only their first {MAX_LOCATIONS} locations (tables "
-                                "first); the JSON report and the CBOM give the total")
+            adapter.log("warn", f"{adapter.count_noun(len(cut), 'algorithm lists', 'algorithms list')} only "
+                                f"their first {MAX_LOCATIONS} locations (tables, including file offsets, first); "
+                                "the JSON report and the CBOM give the total")
         analysis = Analysis(inventory, adapter.file_info(bv, sha256))
         _cache(bv, self.options, analysis)
         self.analysis = analysis

@@ -461,6 +461,32 @@ def test_a_failing_message_box_is_logged(catalog, monkeypatch, tmp_path):
     assert any("could not show a message box" in t for level, t, _g in bn.LOG if level == "warn")
 
 
+@pytest.mark.parametrize("command", ["export", "fail"])
+def test_the_task_is_finished_before_a_message_box_is_shown(catalog, monkeypatch, tmp_path, command):
+    """A modal box waits for the user; the task must not stay in the status bar until it is closed."""
+    bn.set_ui(True)
+    view = crypto_view(catalog)
+    events = []
+    real_finish = bn.BackgroundTask.finish
+
+    def finish(self):
+        events.append("finish")
+        real_finish(self)
+
+    def show(title, text, **kwargs):
+        events.append("box" if not bn.running_tasks() else "box while running")
+
+    monkeypatch.setattr(bn.BackgroundTask, "finish", finish)
+    monkeypatch.setattr(adapter, "show_message", show)
+    if command == "export":
+        bn.queue_response("get_save_filename_input", str(tmp_path / "r.json"))
+        assert plugin.export_json_command(view).completed
+    else:
+        monkeypatch.setattr(adapter, "mapped_regions", lambda bv: 1 / 0)
+        assert not plugin.scan_command(view).completed
+    assert "box" in events and "box while running" not in events and events.index("finish") < events.index("box")
+
+
 def test_tables_with_too_many_code_references_are_a_limit(catalog, monkeypatch):
     view = crypto_view(catalog)
     for index in range(8):
@@ -470,7 +496,7 @@ def test_tables_with_too_many_code_references_are_a_limit(catalog, monkeypatch):
     task = plugin.ScanTask(view, apply=False)
     plugin._launch(view, task)
     limits = [limit for limit in task.analysis.inventory.limits if limit.name == "code-refs"]
-    assert len(limits) == 1 and limits[0].detail.startswith("1 tables have 4 or more code references")
+    assert len(limits) == 1 and limits[0].detail.startswith("1 table has 4 or more code references")
     assert any("code references" in t for level, t, _g in bn.LOG if level == "warn")
 
 

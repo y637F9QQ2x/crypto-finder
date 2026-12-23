@@ -238,8 +238,20 @@ def test_location_cap_keeps_tables_first_and_counts_the_rest(catalog):
     aes = next(a for a in inventory.algorithms if a.name == "AES")
     kinds = [kind for kind, _location, _context in aes.locations]
     assert aes.locations_total == 4 + MAX_LOCATIONS + 5 and aes.locations_dropped == 9
-    assert len(aes.locations) == MAX_LOCATIONS and kinds.count("table") == 3 and "file-offset" not in kinds
+    assert len(aes.locations) == MAX_LOCATIONS and kinds.count("table") == 3 and kinds.count("file-offset") == 1
     assert aes.locations == tuple(sorted(aes.locations, key=lambda loc: (loc[0], loc[1])))
+
+
+def test_location_cap_keeps_tables_found_at_file_offsets(catalog):
+    """A table outside the segments is table evidence: the cut drops functions before it."""
+    from crypto_finder.core.inventory import MAX_LOCATIONS
+    tables = [hit(catalog, "AES_TE0", "le", 0x500000), hit(catalog, "AES_TE1", "le", 0x9100, kind="unmapped")]
+    refs = {0x500000: [(0x401000 + 0x10 * i, f"f{i}") for i in range(70)]}
+    aes = next(a for a in build_inventory(catalog, tables, table_refs=refs).algorithms if a.name == "AES")
+    kinds = [kind for kind, _location, _context in aes.locations]
+    assert len(aes.locations) == MAX_LOCATIONS and aes.locations_dropped == 72 - MAX_LOCATIONS
+    assert kinds.count("table") == 1 and kinds.count("file-offset") == 1
+    assert ("file-offset", 0x9100) in [(kind, location) for kind, location, _context in aes.locations]
 
 
 def test_location_lists_under_the_cap_are_whole(catalog):

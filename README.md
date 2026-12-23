@@ -87,8 +87,8 @@ All commands are in the `Plugins > Crypto Finder` menu; the settings are under
   after it, such as SHA-384), `nistQuantumSecurityLevel` 0 for elliptic
   curves, Diffie-Hellman and RSA, and the evidence locations. Each export
   gets its own serial number. An algorithm lists at most 64 locations
-  (tables first, then functions, then file offsets); the JSON report gives
-  `locations_total` and `locations_truncated`, the CBOM the property
+  (tables, including file offsets, first, then functions); the JSON report
+  gives `locations_total` and `locations_truncated`, the CBOM the property
   `crypto-finder:locationsTruncated` with the number left out, and the log
   says when this happened.
 

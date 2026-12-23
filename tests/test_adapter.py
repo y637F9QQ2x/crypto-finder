@@ -902,8 +902,35 @@ def test_refresh_reports_the_functions_past_the_cap():
     view.add_fake_function(0x403000, "c")
     assert adapter.refresh_functions_counted(view, [0x403000, 0x401000, 0x402000], limit=2) == (2, 1)
     assert view.get_function_at(0x403000).reanalyze_count == 0
-    assert any("1 functions were not re-rendered" in t for level, t, _g in bn.LOG if level == "warn")
+    assert any("1 function was not re-rendered" in t for level, t, _g in bn.LOG if level == "warn")
     assert adapter.refresh_functions_counted(view, [0x401000], limit=2) == (1, 0)
+
+
+def test_refresh_counts_only_left_out_starts_that_hold_a_function(monkeypatch):
+    view = applied_view()
+    for start, name in ((0x402000, "b"), (0x403000, "c"), (0x405000, "e")):
+        view.add_fake_function(start, name)
+    starts = [0x401000, 0x402000, 0x403000, 0x404000, 0x404800, 0x405000]  # 0x404000 / 0x404800: no function
+    assert adapter.refresh_functions_counted(view, starts, limit=2) == (2, 2)
+    assert any("2 functions were not re-rendered" in t for level, t, _g in bn.LOG if level == "warn")
+    bn.LOG.clear()
+    assert adapter.refresh_functions_counted(view, [0x401000, 0x404000, 0x404800], limit=1) == (1, 0)
+    assert not any("re-rendered" in t for level, t, _g in bn.LOG if level == "warn")
+    real = type(view).get_function_at
+
+    def flaky(self, start):
+        if start == 0x404000:
+            raise RuntimeError("lookup failed")
+        return real(self, start)
+
+    monkeypatch.setattr(type(view), "get_function_at", flaky)
+    assert adapter.refresh_functions_counted(view, [0x401000, 0x404000, 0x404800], limit=1) == (1, 1)
+
+
+def test_count_noun():
+    assert adapter.count_noun(1, "table has", "tables have") == "1 table has"
+    assert adapter.count_noun(0, "table has", "tables have") == "0 tables have"
+    assert adapter.count_noun(3, "function was", "functions were") == "3 functions were"
 
 
 def test_apply_summary_lists_the_functions_left_to_re_render():

@@ -48,7 +48,8 @@ __all__ = (
 SHORT_TABLE = 32
 MAX_LOCATIONS = 64
 #: Which locations of an algorithm are kept first when there are more than :data:`MAX_LOCATIONS`.
-_LOCATION_PRIORITY = MappingProxyType({"table": 0, "function": 1, "file-offset": 2})
+#: Tables found outside the segments ("file-offset") are table evidence too and rank with the mapped tables.
+_LOCATION_PRIORITY = MappingProxyType({"table": 0, "file-offset": 0, "function": 1})
 ANNOTATED_KINDS = ("segment", "raw")
 _POLL = 1024
 
@@ -378,8 +379,8 @@ def _algorithms(tables: Sequence[TableRecord], functions: Sequence[FunctionRecor
         members = [families[f] for f in key if f in families]
         kinds = {m.kind for m in members}
         everything = item["locations"]
-        # Tables are kept first, then functions, then file offsets, so a cut never drops the tables in favour of
-        # the many functions of a large library; the kept locations are listed in (kind, address) order.
+        # Tables (mapped or at a file offset) are kept first, then functions, so a cut never drops the tables in
+        # favour of the many functions of a large library; the kept locations are listed in (kind, address) order.
         kept = sorted(everything, key=lambda loc: (_LOCATION_PRIORITY.get(loc[0], 3), loc[1]))[:MAX_LOCATIONS]
         locations = sorted(kept, key=lambda loc: (loc[0], loc[1]))
         out.append(AlgorithmRecord(key, display_names(key), kinds.pop() if len(kinds) == 1 else "mixed",

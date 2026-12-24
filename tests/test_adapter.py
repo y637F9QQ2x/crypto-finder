@@ -581,7 +581,8 @@ def test_remove_survives_a_broken_tag_list(monkeypatch):
     assert summary.data_tags == 1  # the stored state still lists the tag
 
 
-# --------------------------------------------------------------------------- hardening
+# ---------------------------------------------------------------------------
+# Typedef labels, renderer, stored state and caps
 
 
 def _dword(width=4, named=None):
@@ -767,7 +768,8 @@ def test_fuzz_stored_state_loading_never_raises():
             adapter.remove_annotations(target)
 
 
-# --------------------------------------------------------------------------- follow-up fixes
+# ---------------------------------------------------------------------------
+# Label setting per view, state merging and renames
 
 
 def _register_render_setting(default="true"):
@@ -882,7 +884,8 @@ def test_a_table_the_plugin_named_is_renamed_when_the_evidence_changes():
     assert collide.get_symbol_at(0x400100).name == "SHA256_IV_400100"
 
 
-# --------------------------------------------------------------------------- reviewed improvements
+# ---------------------------------------------------------------------------
+# Reference and re-render caps, counted nouns
 
 
 def test_table_refs_reports_tables_at_the_reference_cap():

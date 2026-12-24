@@ -286,7 +286,8 @@ def test_fuzz_rendering_of_hostile_names(catalog):
         assert edits and all("\n" not in getattr(edit, "text", "") for edit in edits)
 
 
-# --------------------------------------------------------------------------- coverage the first targets missed
+# ---------------------------------------------------------------------------
+# Window edges, NTT regions, plans, options and region merging
 
 FUZZ_ITERATIONS = 2000
 

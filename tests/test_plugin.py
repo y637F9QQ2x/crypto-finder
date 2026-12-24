@@ -291,7 +291,8 @@ def test_view_key_without_a_session():
     assert plugin._view_key(object())[0] == "object" and plugin._file_name(object()) == "view"
 
 
-# --------------------------------------------------------------------------- hardening
+# ---------------------------------------------------------------------------
+# Busy views, task lifecycle, caps and labels
 
 
 def test_a_busy_view_leaves_no_status_bar_task(catalog):
@@ -415,7 +416,8 @@ def test_the_options_comment_matches_the_api(catalog, monkeypatch):
     assert plugin.Options.from_settings().min_confidence == Level.MEDIUM
 
 
-# --------------------------------------------------------------------------- reviewed improvements
+# ---------------------------------------------------------------------------
+# Message boxes, logging and reference caps
 
 
 @pytest.mark.parametrize("command", ["export", "remove", "fail"])

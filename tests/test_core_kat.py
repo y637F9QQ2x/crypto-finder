@@ -262,7 +262,8 @@ def test_every_table_spec_is_well_formed():
             assert (-(1 << (bits - 1)) <= value < (1 << (bits - 1))) if table.signed else 0 <= value < (1 << bits)
 
 
-# --------------------------------------------------------------------------- reviewed additions
+# ---------------------------------------------------------------------------
+# DES SP tables and SHA-512/t IVs
 
 
 @pytest.mark.parametrize("suffix,rotation", [("", 0), ("_ROL1", 1)])

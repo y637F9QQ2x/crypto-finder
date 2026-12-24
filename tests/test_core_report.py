@@ -98,7 +98,8 @@ def test_report_json_is_deterministic_and_complete(catalog):
     assert json.dumps(doc, sort_keys=False) == json.dumps(report_json(inventory(catalog), info, settings))
 
 
-# --------------------------------------------------------------------------- reviewed improvements
+# ---------------------------------------------------------------------------
+# Location counts and long lists
 
 
 def test_json_algorithms_count_their_locations(catalog):

@@ -1,13 +1,13 @@
 # Crypto Finder
 
-Finds the cryptographic algorithms in a binary from their constants and tables
-(S-boxes, T-tables, round constants, initial values, CRC tables, curve and
-group parameters, NTT root tables), ranks each finding as low, medium or high
-confidence, and annotates the view: tables are named, typed and tagged, the
-functions that use them are tagged, and recognized constants are labelled in
-HLIL and pseudo-C, for example `0x5a827999 /* SHA1_K0 */`. The signatures are
-generated from the algorithm specifications each time the plugin runs; no
-signature database is bundled. A Markdown report, a JSON report in the view
+Crypto Finder finds the cryptographic algorithms in a binary from their
+constants and tables (S-boxes, T-tables, round constants, initial values, CRC
+tables, curve and group parameters, NTT root tables) and ranks each finding as
+low, medium or high confidence. It then annotates the view: tables are named,
+typed and tagged, the functions that use them are tagged, and recognized
+constants are labelled in HLIL and pseudo-C, for example
+`0x5a827999 /* SHA1_K0 */`. The signatures are generated from the algorithm
+specifications each time the plugin runs; no signature database is bundled. A Markdown report, a JSON report in the view
 metadata and exports as JSON or as a CycloneDX 1.6 CBOM (cryptography bill of
 materials) describe what was found.
 
@@ -17,82 +17,100 @@ All commands are in the `Plugins > Crypto Finder` menu; the settings are under
 
 ## Features
 
-- **Tables in data.** The file-backed bytes of every readable segment are
-  searched (zero fill such as `.bss` is never read), in 1 MiB windows with a
-  32-bit key prefilter, so the cost does not grow with the number of
-  signatures. Random data, zero runs and erased flash (0xFF runs) scan at
-  about the same rate (roughly 30 MiB/s in pure Python on a desktop); long
-  arrays of small 16-bit numbers are slower (about 3 MiB/s) because the
-  ML-KEM search must count them, and that search has a work cap. Every table is
-  searched in both byte orders and in the layouts compilers and libraries use:
-  bytes, 16-, 32- and 64-bit words, the four rotations of the AES T-tables,
-  doubled (each entry stored twice) and interleaved T-tables, SHA-2 round
-  constants with every 16-byte row stored twice (as OpenSSL's x86-64 code
-  keeps them), 64-bit constants as pairs of 32-bit words in either order,
-  bit-interleaved Keccak
-  round constants, and big numbers as byte strings or 32- and 64-bit limbs in
-  either order (plus radix-2^51 and radix-2^25.5 limbs for Curve25519). A
-  table cut short is reported with its coverage when enough of its start is
-  intact (see Limitations); one that still holds a whole table (the first four
-  CRC-32 slicing tables, as zlib 1.2 stores them, hold the CRC-32 table) keeps
-  the high confidence of that table.
-- **File bytes outside the segments.** Headers, sections that are not loaded,
-  the file bytes of segments that are not readable, and overlays are searched
-  through the Raw view and reported with their file offsets. When the Raw view
-  itself is open, its tables are annotated.
-- **ML-KEM and ML-DSA.** Their NTT root tables (forward, inverse and, for
-  ML-KEM, the base-case roots) are found in plain, signed, Montgomery and
-  signed Montgomery form, as 16- or 32-bit elements, also when a vectorized
-  build stores them in another order: a window of the table's length that
-  holds at least 90% of its roots counts. The first element of a root table
-  (`zetas[0]`, which no NTT reads) may hold anything, so the reference code's
-  ML-DSA table with a 0 there is found as the canonical ordered table.
-- **Constants in code.** Every function is scored on its own from the
-  constants in its MLIL, also when they appear negated
-  (`sum -= 0x61c88647`), byte-swapped, sign-extended or as the two 32-bit
-  halves of a 64-bit constant, and from the amounts of its rotations and
-  shifts (ChaCha20 rotates by 16, 12, 8 and 7, Salsa20 by 7, 9, 13 and 18,
-  BLAKE2 and the SHA-2 functions have their own sets). Code that references a
-  table found in data is reported as using it.
-- **Confidence instead of every possible name.** Several constants of one
-  algorithm, a complete table or matching rotation amounts are needed for
-  medium or high confidence; a single shared constant (the TEA delta is also
-  the golden-ratio constant of hash tables) stays low and is only listed in
-  the report, and so does a single RSA DigestInfo prefix (one is part of every
-  certificate and Authenticode signature; an RSA implementation holds the
-  prefixes of several hash functions). When several algorithms share the
-  evidence (the first four IV
-  words of MD4, MD5, SHA-1 and RIPEMD-160, the SHA-256 and BLAKE2s IV, the
-  ChaCha20 and Salsa20 constant), the finding names them together, such as
-  `SHA256_BLAKE2S_IV`, until other evidence in the binary confirms one of
-  them. The BLAKE-256 constants are the first 16 Blowfish P-array words (both
-  are digits of pi): a Blowfish P array counts only whole, and code with only
-  those 16 constants is reported as BLAKE-256/Blowfish until the BLAKE
-  rotations or the last two P words decide. An algorithm whose evidence is a
-  subset of another's in the same function is not reported on its own.
-- **Annotations in one undo step.** Tables are named (`AES_TE0`; later copies
-  get an address suffix), typed (`uint32_t[0x100]` when the stored byte order
-  is the view's, otherwise bytes with a comment naming the stored order),
-  tagged and commented, and functions are tagged, all in one undo step; the
-  constants of those functions are labelled in the pseudo-code. Existing user
-  names and user-typed data are kept, and running the scan again replaces
-  the plugin's own comment lines and tags instead of adding more and renames
-  a table the plugin named when the evidence now names it differently.
-- **Reports and exports.** The report lists the algorithms, tables (with
-  layout and coverage), functions and the low-confidence evidence. The JSON
-  report is also stored in the view metadata. The CBOM records each
-  algorithm's primitive, crypto functions, parameter set and curve where the
-  evidence fixes them, the object identifier of hash functions (for SHA-2
-  only when the parameter set is fixed, and the component is then named
-  after it, such as SHA-384), `nistQuantumSecurityLevel` 0 for elliptic
-  curves, Diffie-Hellman and RSA, and the evidence locations. Each export
-  gets its own serial number. An algorithm lists at most 64 locations
-  (tables, including file offsets, first, then functions); the JSON report
-  gives `locations_total` and `locations_truncated`, the CBOM the property
-  `crypto-finder:locationsTruncated` with the number left out, and the log
-  says when this happened.
+### Tables in segment data
 
-Families:
+The file-backed bytes of every readable segment are searched (zero fill such
+as `.bss` is never read), in 1 MiB windows with a 32-bit key prefilter, so the
+cost does not grow with the number of signatures. Random data, zero runs and
+erased flash (0xFF runs) scan at about the same rate. Long arrays of small
+16-bit numbers are slower because the ML-KEM search must count them, and that
+search has a work cap.
+
+Every table is searched in both byte orders and in the layouts compilers and
+libraries use: bytes, 16-, 32- and 64-bit words, the four rotations of the AES
+T-tables, doubled (each entry stored twice) and interleaved T-tables, SHA-2
+round constants with every 16-byte row stored twice (as OpenSSL's x86-64 code
+keeps them), 64-bit constants as pairs of 32-bit words in either order,
+bit-interleaved Keccak round constants, and big numbers as byte strings or 32-
+and 64-bit limbs in either order (plus radix-2^51 and radix-2^25.5 limbs for
+Curve25519). A table cut short is reported with its coverage when enough of
+its start is intact (see Limitations). A cut table that still holds a whole
+table keeps that table's high confidence; the first four CRC-32 slicing
+tables, as zlib 1.2 stores them, hold the CRC-32 table, for example.
+
+### File bytes outside the segments
+
+Headers, sections that are not loaded, the file bytes of segments that are not
+readable, and overlays are searched through the Raw view and reported with
+their file offsets. Their tables are annotated only when the Raw view itself
+is scanned.
+
+### ML-KEM and ML-DSA
+
+Their NTT root tables (forward, inverse and, for ML-KEM, the base-case roots)
+are found in plain, signed, Montgomery and signed Montgomery form, as 16- or
+32-bit elements, also when a vectorized build stores them in another order: a
+window of the table's length that holds at least 90% of its roots counts. The
+first element of a root table (`zetas[0]`, which no NTT reads) may hold
+anything, so the reference code's ML-DSA table with a 0 there is found as the
+canonical ordered table.
+
+### Constants in code
+
+Every function is scored on its own from the constants in its MLIL, also when
+they appear negated (`sum -= 0x61c88647`), byte-swapped, sign-extended or as
+the two 32-bit halves of a 64-bit constant, and from the amounts of its
+rotations and shifts (ChaCha20 rotates by 16, 12, 8 and 7, Salsa20 by 7, 9, 13
+and 18, BLAKE2 and the SHA-2 functions have their own sets). Code that
+references a table found in data is reported as using it.
+
+### Confidence
+
+Medium or high confidence needs several constants of one algorithm, a complete
+table or matching rotation amounts. A single shared constant (the TEA delta is
+also the golden-ratio constant of hash tables) stays low and is only listed in
+the report. So does a single RSA DigestInfo prefix: one is part of every
+certificate and Authenticode signature; an RSA implementation holds the
+prefixes of several hash functions.
+
+When several algorithms share the evidence (the first four IV words of MD4,
+MD5, SHA-1 and RIPEMD-160, the SHA-256 and BLAKE2s IV, the ChaCha20 and
+Salsa20 constant), the finding names them together, such as
+`SHA256_BLAKE2S_IV`, until other evidence in the binary confirms one of them.
+The BLAKE-256 constants are the first 16 Blowfish P-array words (both are
+digits of pi). A Blowfish P array counts only whole, and code with only those
+16 constants is reported as BLAKE-256/Blowfish until the BLAKE rotations or the
+last two P words decide. An algorithm whose evidence is a subset of another's
+in the same function is not reported on its own.
+
+### Annotations
+
+Tables are named (`AES_TE0`; later copies get an address suffix), typed
+(`uint32_t[0x100]` when the stored byte order is the view's, otherwise bytes
+with a comment naming the stored order), tagged and commented, and the
+functions that use them are tagged. The constants of those functions are
+labelled in the pseudo-code. Existing user names and user-typed data are kept.
+Running the scan again replaces the plugin's own comment lines and tags
+instead of adding more, and renames a table the plugin named when the
+evidence now names it differently.
+
+### Reports and exports
+
+The report lists the algorithms, tables (with layout and coverage), functions
+and the low-confidence evidence. The JSON report is also stored in the view
+metadata. The CBOM records each algorithm's primitive, crypto functions,
+parameter set and curve where the evidence fixes them, the object identifier
+of hash functions (for SHA-2 only when the parameter set is fixed, and the
+component is then named after it, such as SHA-384),
+`nistQuantumSecurityLevel` 0 for elliptic curves, Diffie-Hellman and RSA, and
+the evidence locations. Each export gets its own serial number.
+
+An algorithm lists at most 64 locations (tables, including file offsets,
+first, then functions). The JSON report gives `locations_total` and
+`locations_truncated`. When locations are left out, the CBOM records their
+number in the property `crypto-finder:locationsTruncated` and the log says so.
+
+### Algorithm families
 
 | Kind | Algorithms |
 |---|---|
@@ -125,10 +143,12 @@ Notes:
 
 - Every command runs as a background task; cancel it in the status bar. The
   names, types, tags and comments of Scan and Annotate are a single undo
-  step, and cancelling while they are applied undoes them. The constant
-  labels are not part of Binary Ninja's undo history: after an Undo or Redo
-  they follow the stored state the next time a Crypto Finder command runs
-  (or the database is opened), and Remove Annotations clears them.
+  step, and cancelling while they are applied undoes them.
+- The constant labels are stored with the database and come back when it is
+  opened again; after a rebase they move with the image base. They are not
+  part of Binary Ninja's undo history: after an Undo or Redo they follow the
+  stored state the next time a Crypto Finder command runs (or the database is
+  opened). Remove Annotations clears them.
 - Scan and Annotate always scans. Show Report and the two exports reuse the
   analysis of the session while the segments, the scan settings, the number
   of functions and the analysis state are unchanged. A scan that runs while
@@ -149,8 +169,6 @@ Notes:
 - Remove Annotations removes a name or a type only where it is still the one
   the plugin set; tags of the `Crypto Finder` tag type and comment lines that
   start with `[crypto-finder]` are always removed.
-- The constant labels are stored with the database and come back when it is
-  opened again; after a rebase they move with the image base.
 
 ### Scripting
 
@@ -235,8 +253,6 @@ default and reported once in the log.
   code and the RFC 7919 groups are not covered.
 - The ML-KEM and ML-DSA parameter sets (512, 768, 1024; 44, 65, 87) share
   their tables, so only the scheme is reported.
-- Tables in file bytes outside the segments are reported with their file
-  offsets but annotated only when the Raw view itself is scanned.
 - A CBOM entry is evidence that an algorithm's constants are present, not
   proof that the program uses the algorithm.
 
@@ -265,7 +281,7 @@ exactly this on Python 3.10 to 3.13 (Linux and Windows):
 
 ```
 python -m pip install pytest "coverage[toml]"
-python -m coverage run -m pytest tests/
+python -m coverage run -m pytest tests/ -v
 python -m coverage report
 ```
 

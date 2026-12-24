@@ -7,9 +7,9 @@ low, medium or high confidence. It then annotates the view: tables are named,
 typed and tagged, the functions that use them are tagged, and recognized
 constants are labelled in HLIL and pseudo-C, for example
 `0x5a827999 /* SHA1_K0 */`. The signatures are generated from the algorithm
-specifications each time the plugin runs; no signature database is bundled. A Markdown report, a JSON report in the view
-metadata and exports as JSON or as a CycloneDX 1.6 CBOM (cryptography bill of
-materials) describe what was found.
+specifications each time the plugin runs; no signature database is bundled. A
+Markdown report, a JSON report in the view metadata and exports as JSON or as a
+CycloneDX 1.6 CBOM (cryptography bill of materials) describe what was found.
 
 All commands are in the `Plugins > Crypto Finder` menu; the settings are under
 `Settings > Crypto Finder` (keys `crypto_finder.*`); log messages come from the
@@ -35,8 +35,8 @@ bit-interleaved Keccak round constants, and big numbers as byte strings or 32-
 and 64-bit limbs in either order (plus radix-2^51 and radix-2^25.5 limbs for
 Curve25519). A table cut short is reported with its coverage when enough of
 its start is intact (see Limitations). A cut table that still holds a whole
-table keeps that table's high confidence; the first four CRC-32 slicing
-tables, as zlib 1.2 stores them, hold the CRC-32 table, for example.
+table keeps that table's high confidence. For example, the first four CRC-32
+slicing tables, as zlib 1.2 stores them, hold the CRC-32 table.
 
 ### File bytes outside the segments
 
@@ -88,11 +88,10 @@ in the same function is not reported on its own.
 Tables are named (`AES_TE0`; later copies get an address suffix), typed
 (`uint32_t[0x100]` when the stored byte order is the view's, otherwise bytes
 with a comment naming the stored order), tagged and commented, and the
-functions that use them are tagged. The constants of those functions are
-labelled in the pseudo-code. Existing user names and user-typed data are kept.
-Running the scan again replaces the plugin's own comment lines and tags
-instead of adding more, and renames a table the plugin named when the
-evidence now names it differently.
+functions found are tagged; their constants are labelled in the pseudo-code.
+Existing user names and user-typed data are kept. Running the scan again
+replaces the plugin's own comment lines and tags instead of adding more, and
+renames a table the plugin named when the evidence now names it differently.
 
 ### Reports and exports
 

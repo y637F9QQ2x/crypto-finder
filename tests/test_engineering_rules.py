@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import codecs
 import os
 import sys
 
@@ -335,8 +336,9 @@ def test_text_files_are_utf8_lf_without_bom_or_control_characters():
                 assert not any(ord(char) < 32 and char not in "\n\t" for char in text), f"{name} has control characters"
 
 
-ATTRIBUTION_PHRASES = ("co-authored" + "-by", "generated " + "with cl" + "aude", "anthro" + "pic")
-"""Spelled in pieces so that this file does not match itself."""
+ATTRIBUTION_PHRASES = tuple(codecs.decode(phrase, "rot13")
+                            for phrase in ("pb-nhguberq-ol", "trarengrq jvgu pynhqr", "naguebcvp"))
+"""Stored ROT13-encoded so that this file does not contain the phrases itself."""
 
 
 def test_no_ai_attribution_in_sources():

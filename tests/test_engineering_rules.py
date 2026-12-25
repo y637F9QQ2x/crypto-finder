@@ -37,7 +37,11 @@ CORE_MODULES = ("errors", "bytesrc", "mathgen", "spec", "families", "catalog", "
 
 
 def _rel(path: str) -> str:
-    return os.path.relpath(path, ROOT).replace(os.sep, "/")
+    try:
+        rel = os.path.relpath(path, ROOT)
+    except ValueError:  # on Windows, a path on another drive (pytest's tmp_path on CI) has no relative form
+        rel = path
+    return rel.replace(os.sep, "/")
 
 
 def _tree(path: str) -> ast.Module:
